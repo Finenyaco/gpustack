@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "target": {
+    "engine": "vLLM",
+    "engine_version": "9.99.0",
+    "accelerator": "cuda",
+    "accelerator_version": "12.9",
+    "accelerator_variant": "",
+    "platform": "linux/amd64",
+    "gpu_model": "",
+    "compute_capability": "",
+    "selection_mode": "auto",
+    "runner_image": "",
+    "expected_runtime_versions": {},
+    "host_driver_version": "",
+    "host_runtime_version": "",
+    "run_id": "no-runner-check"
+  },
+  "selection": {
+    "targets": [
+      {
+        "case_id": "vllm-fp8-quantized",
+        "nodeid": "tests/model/test_model_deploy.py::TestVLLMDeploy::test_vllm_deploy_fp8_quantized_model",
+        "target_id": "vllm-9.99.0-cuda12.9-linux-amd64/vllm-fp8-quantized",
+        "hardware": {
+          "min_gpus": 1,
+          "min_gpus_per_worker": 1
+        }
+      }
+    ],
+    "excluded": [],
+    "problems": [],
+    "out_of_scope": []
+  },
+  "runner": null,
+  "hardware": null,
+  "tests": [],
+  "models": [],
+  "summary": {
+    "status": "NO_RUNNER",
+    "exit_code": 1,
+    "tests_run": 0,
+    "tests_skipped": 0,
+    "excluded_unsupported": 0,
+    "validated_models": 0,
+    "trusted": false,
+    "reasons": [
+      "No runner matches vllm-9.99.0-cuda12.9-linux-amd64: {'backend': 'cuda', 'backend_version': '12.9', 'backend_variant': '', 'service': 'vllm', 'service_version': '9.99.0', 'platform': 'linux/amd64'}"
+    ],
+    "trust_errors": [
+      "No runner matches vllm-9.99.0-cuda12.9-linux-amd64: {'backend': 'cuda', 'backend_version': '12.9', 'backend_variant': '', 'service': 'vllm', 'service_version': '9.99.0', 'platform': 'linux/amd64'}"
+    ]
+  }
+}

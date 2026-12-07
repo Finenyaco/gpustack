@@ -1,0 +1,53 @@
+{
+  "schema_version": 2,
+  "target": {
+    "engine": "vLLM",
+    "engine_version": "0.30.0",
+    "accelerator": "cann",
+    "accelerator_version": "9.1",
+    "accelerator_variant": "910b",
+    "platform": "linux/arm64",
+    "gpu_model": "",
+    "compute_capability": "",
+    "selection_mode": "auto",
+    "runner_image": "",
+    "expected_runtime_versions": {},
+    "host_driver_version": "",
+    "host_runtime_version": "",
+    "run_id": "matrix-cann-check-2"
+  },
+  "selection": {
+    "targets": [],
+    "excluded": [
+      {
+        "case_id": "vllm-fp8-quantized",
+        "nodeid": "tests/model/test_model_deploy.py::TestVLLMDeploy::test_vllm_deploy_fp8_quantized_model",
+        "reason": "FP8 checkpoints are not supported on Ascend",
+        "status": "UNSUPPORTED"
+      }
+    ],
+    "problems": [],
+    "out_of_scope": [
+      "tests/model/test_model_deploy.py::TestSGLangDeploy::test_sglang_deploy_fp8_quantized_model"
+    ]
+  },
+  "runner": null,
+  "hardware": null,
+  "tests": [],
+  "models": [],
+  "summary": {
+    "status": "UNSUPPORTED",
+    "exit_code": 5,
+    "tests_run": 0,
+    "tests_skipped": 0,
+    "excluded_unsupported": 1,
+    "validated_models": 0,
+    "trusted": false,
+    "reasons": [
+      "vllm-fp8-quantized: FP8 checkpoints are not supported on Ascend"
+    ],
+    "trust_errors": [
+      "vllm-fp8-quantized: FP8 checkpoints are not supported on Ascend"
+    ]
+  }
+}
