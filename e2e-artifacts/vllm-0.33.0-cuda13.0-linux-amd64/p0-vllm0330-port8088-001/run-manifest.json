@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "target": {
+    "engine": "vLLM",
+    "engine_version": "0.33.0",
+    "accelerator": "cuda",
+    "accelerator_version": "13.0",
+    "accelerator_variant": "",
+    "platform": "linux/amd64",
+    "gpu_model": "",
+    "compute_capability": "",
+    "selection_mode": "auto",
+    "runner_image": "",
+    "expected_runtime_versions": {},
+    "host_driver_version": "",
+    "host_runtime_version": "",
+    "run_id": "p0-vllm0330-port8088-001"
+  },
+  "runner": {
+    "backend": "cuda",
+    "backend_version": "13.0",
+    "backend_variant": "",
+    "service": "vllm",
+    "service_version": "0.33.0",
+    "platform": "linux/amd64",
+    "docker_image": "gpustack/runner:cuda13.0-vllm0.33.0",
+    "dependencies": {
+      "diffusers": "0.40.0",
+      "flashinfer-python": "0.7.2.post1",
+      "lmcache": "0.5.6",
+      "mooncake-transfer-engine": "0.3.13.post1",
+      "ray": "2.54.0",
+      "runai-model-streamer": "0.17.1",
+      "torch": "2.14.0+cu130",
+      "transformers": "5.19.0",
+      "vllm": "0.33.0",
+      "vllm-omni": "0.33.0rc1",
+      "vllm-router": "0.1.17"
+    },
+    "deprecated": false
+  },
+  "models": [
+    {
+      "model_id": 1,
+      "model_name": "e2e-release-p0-vllm0330-port8088-001-shared-vllm",
+      "backend": "vLLM",
+      "backend_version": "0.33.0",
+      "trusted": false,
+      "instances": [
+        {
+          "instance_id": 1,
+          "instance_name": "e2e-release-p0-vllm0330-port8088-001-shared-vllm-vg9rm",
+          "role": null,
+          "backend": "vLLM",
+          "backend_version": "0.33.0",
+          "engine_check": "pending",
+          "host": {
+            "worker_id": 1,
+            "worker_name": "gpuhost409048g1",
+            "hostname": null,
+            "platform": "linux/amd64",
+            "devices": [
+              {
+                "uuid": "GPU-3120830a-ccc2-bc5f-9c06-4b127962fd36",
+                "name": "NVIDIA GeForce RTX 4090",
+                "type": "cuda",
+                "arch_family": "Ada-Lovelace",
+                "driver_version": "590.44.01",
+                "runtime_version": "13.1",
+                "compute_capability": "8.9"
+              },
+              {
+                "uuid": "GPU-18dc4832-8e65-e105-cb5d-7b57be4d728e",
+                "name": "NVIDIA GeForce RTX 4090",
+                "type": "cuda",
+                "arch_family": "Ada-Lovelace",
+                "driver_version": "590.44.01",
+                "runtime_version": "13.1",
+                "compute_capability": "8.9"
+              }
+            ]
+          }
+        }
+      ],
+      "error": "Instance e2e-release-p0-vllm0330-port8088-001-shared-vllm-vg9rm image mismatch: expected gpustack/runner:cuda13.0-vllm0.33.0, actual sha256:c139d638fa4bff3513333b742d7b5baf6267a04454f3e20e2310185e28241387"
+    }
+  ],
+  "summary": {
+    "exit_code": 1,
+    "tests_run": 0,
+    "tests_skipped": 0,
+    "validated_models": 1,
+    "trusted": false,
+    "trust_errors": [
+      "pytest exit code is 1",
+      "No executed tests",
+      "One or more models failed evidence validation"
+    ]
+  }
+}
