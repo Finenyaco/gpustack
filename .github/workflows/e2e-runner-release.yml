@@ -269,7 +269,11 @@ jobs:
         if: always()
         run: |
           docker ps -aq --filter "name=gpustack-e2e-${RUN_ID}" | xargs -r docker rm -f
-          docker ps -aq --filter "name=e2e-release-${RUN_ID}" | xargs -r docker rm -f
+          # Instance pod names carry the model name, which embeds the full
+          # run id but is truncated to a k8s-style length limit with a
+          # random suffix; only the workflow run number survives intact,
+          # so filter on that prefix to catch the truncated variants.
+          docker ps -aq --filter "name=e2e-release-${GITHUB_RUN_ID}" | xargs -r docker rm -f
           rm -rf "${{ matrix.route_data_dir }}/${RUN_ID}" || true
 
   aggregate:
