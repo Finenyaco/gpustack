@@ -19,35 +19,35 @@ e2e/
 ├── conftest.py               # pytest fixtures and configuration
 ├── pytest.ini                # pytest configuration and markers
 ├── config.yaml.example       # Configuration example
-├── utils/                    # Utility modules
-│   ├── __init__.py
-│   ├── client.py             # GPUStack API client
-│   ├── config.py             # Configuration management
-│   ├── docker.py             # Docker operations
-│   ├── k8s.py                # Kubernetes operations
-│   ├── models.py             # Model operation helpers
-│   ├── ssh.py                # SSH remote execution
-│   └── wait.py               # Wait and polling utilities
+├── release_matrix.yaml       # Release support matrix (case → coordinates)
+├── release_hardware.yaml     # CI GPU machine routes (workflow ↔ runners)
+├── utils/                    # Client, config, docker/k8s/ssh helpers, plus
+│   └── tests/                #   release-validation, soak, airgap and
+│                             #   evidence modules (unit-tested here)
 ├── fixtures/                 # Test data
 │   ├── __init__.py           # Path helpers (ASSETS_DIR, asset_path)
-│   ├── assets/               # Static test assets
-│   │   ├── images/           # Test images
-│   │   └── audio/            # Test audio files
+│   ├── assets/               # Static test assets (images, audio)
 │   └── airgap/               # Airgap offline-deployment sandbox (compose
 │       └── sandbox/          #   project + scripts, driven over SSH)
 └── tests/                    # Test cases
-    ├── installation/         # Installation and deployment tests
-    ├── model/                # Model deployment tests (incl. multimodal)
+    ├── installation/         # Installation and deployment tests (incl. airgap)
+    ├── model/                # Model deployment, multimodal, tool call and
+    │                         #   dense core matrix tests
     ├── worker/               # Worker management tests
     ├── upgrade/              # Upgrade tests
     ├── provider/             # Provider tests
     ├── route/                # Route tests
-    ├── stability/            # Stability tests
+    ├── stability/            # Stability and engine soak tests
     ├── distributed/          # Distributed deployment tests
     ├── benchmark/            # Benchmark tests
-    └── enterprise/           # Enterprise feature tests (data masking, API key
-                              #   IP ACL) and the license/ subsuite
+    └── auth/                 # API key security tests
 ```
+
+Three files from the initial commit still await their per-case Allure labels
+(`@allure.title` / `@allure.story`): `tests/installation/test_version.py`,
+`tests/benchmark/test_benchmark.py` and `tests/worker/test_worker_management.py`.
+Until converted they appear in Allure with the bare function name as the
+title and no story layer.
 
 ## Test Modes
 
@@ -58,9 +58,10 @@ otherwise deploy a session-shared GPUStack container via Docker and run the
 client-based tests against it:
 
 ```bash
-make e2e
-E2E_PASSWORD=123456 make e2e
-E2E_SERVER_URL=http://192.168.1.100:80 E2E_PASSWORD=123456 make e2e
+uv run pytest -c e2e/pytest.ini e2e/tests -v
+GPUSTACK_ADMIN_PASSWORD=123456 uv run pytest -c e2e/pytest.ini e2e/tests -v
+GPUSTACK_SERVER_URL=http://192.168.1.100:80 GPUSTACK_ADMIN_PASSWORD=123456 \
+  uv run pytest -c e2e/pytest.ini e2e/tests -v
 ```
 
 The auto-deployed server container (`<container_prefix>-shared-server`):
@@ -94,7 +95,7 @@ the first deployment; a reused server keeps the password stored in its data.
 Always connect to an existing GPUStack deployment and run tests:
 
 ```bash
-E2E_TEST_MODE=connect make e2e
+E2E_TEST_MODE=connect uv run pytest -c e2e/pytest.ini e2e/tests -v
 ```
 
 ### 3. Deploy Mode
@@ -103,7 +104,7 @@ Always deploy the session-shared GPUStack container via Docker, even when
 `server.url` is reachable:
 
 ```bash
-E2E_TEST_MODE=deploy make e2e
+E2E_TEST_MODE=deploy uv run pytest -c e2e/pytest.ini e2e/tests -v
 ```
 
 ### 4. Remote Execution via SSH
@@ -120,7 +121,7 @@ ssh:
 ```
 
 ```bash
-uv run pytest e2e/tests/upgrade -v
+uv run pytest -c e2e/pytest.ini e2e/tests/upgrade -v
 ```
 
 Requirements for the remote host:
@@ -165,7 +166,7 @@ airgap:
 ```
 
 ```bash
-uv run pytest e2e/tests/installation/test_airgap.py -v
+uv run pytest -c e2e/pytest.ini e2e/tests/installation/test_airgap.py -v
 ```
 
 A full clean round (reset + prep + deploy) re-pulls every image through the
@@ -189,7 +190,8 @@ the `-m` expression names the marker:
 
 ```bash
 # vLLM 0.33.0, 9 replicas at --gpu-memory-utilization 0.15 each, 10 hours
-E2E_SSH_HOST=seal@192.168.50.15 uv run pytest e2e/tests/stability/test_engine_soak.py \
+E2E_SSH_HOST=seal@192.168.50.15 uv run pytest -c e2e/pytest.ini \
+  e2e/tests/stability/test_engine_soak.py \
   -m soak --test-mode deploy --backend-version vLLM=0.33.0 \
   --soak-duration 10h --skip-cleanup
 ```
@@ -227,7 +229,7 @@ Copy it to a YAML file, set the server connection and the deployed model's
 name, then run:
 
 ```bash
-uv run pytest e2e/tests/stability/test_engine_soak.py \
+uv run pytest -c e2e/pytest.ini e2e/tests/stability/test_engine_soak.py \
   --e2e-config e2e/config-soak-deepseek-v41-h100.yaml \
   -m soak --backend-version vLLM=0.33.0 --skip-cleanup
 ```
@@ -494,7 +496,8 @@ server's stored document hashes back to the same value, so the server and the
 assertions provably used one catalog. The canonical form hashed everywhere is:
 entries sorted by the natural key (`service`, `service_version`, `backend`,
 `backend_version`, `backend_variant`, `platform`), JSON keys sorted, UTF-8 —
-see `e2e/utils/catalog_plan.py`; the dispatch payload contract is
+see `e2e/utils/catalog_plan.py`; the `repository_dispatch` payload (event type
+`runner-release`) contract is
 `runner_package_version`, `catalog_sha256` (both required), `gpustack_image`
 and `ref` (optional). A manual dispatch without a candidate plans exactly the
 requested target from the lockfile catalog.
@@ -518,15 +521,12 @@ the edition; it defaults to `community`. The edition has two effects:
 
 ```bash
 # Deploy the enterprise image and run the full suite against it
-E2E_TEST_MODE=deploy E2E_EDITION=enterprise make e2e
+E2E_TEST_MODE=deploy uv run pytest -c e2e/pytest.ini e2e/tests -v \
+  --edition enterprise
 
 # Deploy a specific enterprise build
-E2E_TEST_MODE=deploy E2E_EDITION=enterprise \
-  E2E_DOCKER_VERSION=v2.3.1rc1-ent1 make e2e
-
-# Or with plain pytest
-uv run pytest e2e/tests -v --edition enterprise
-uv run pytest e2e/tests -v --edition enterprise --gpustack-version v2.3.1rc1-ent1
+E2E_TEST_MODE=deploy uv run pytest -c e2e/pytest.ini e2e/tests -v \
+  --edition enterprise --gpustack-version v2.3.1rc1-ent1
 ```
 
 In connect mode the edition only drives test selection, so set it to match
@@ -551,6 +551,7 @@ up running against a community server.
 
 ### Feature Tags
 - `@pytest.mark.installation` - Installation tests
+- `@pytest.mark.tls` - TLS installation tests
 - `@pytest.mark.airgap` - Airgap offline-deployment sandbox tests
 - `@pytest.mark.model` - Model deployment tests
 - `@pytest.mark.worker` - Worker management tests
@@ -560,6 +561,7 @@ up running against a community server.
 - `@pytest.mark.stability` - Stability tests
 - `@pytest.mark.multimodal` - Multimodal tests (TTS/ASR/Image)
 - `@pytest.mark.benchmark` - Benchmark tests
+- `@pytest.mark.monitoring` - Monitoring tests
 
 ### Dense Core Matrix Tags
 Dimensions of the Dense core matrix, the strict dual-backend (vLLM/SGLang)
@@ -574,6 +576,8 @@ backend selection stays with the `vllm`/`sglang` backend tags.
 - `@pytest.mark.vllm` - vLLM backend
 - `@pytest.mark.sglang` - SGLang backend
 - `@pytest.mark.mindie` - MindIE backend (Ascend)
+- `@pytest.mark.gguf` - GGUF/llama.cpp backend
+- `@pytest.mark.custom_backend` - Custom inference backend
 
 ### Worker Type Tags
 - `@pytest.mark.do_worker` - DigitalOcean Worker
@@ -584,52 +588,61 @@ backend selection stays with the `vllm`/`sglang` backend tags.
 - `@pytest.mark.regression` - Regression tests (full)
 - `@pytest.mark.slow` - Slow running tests
 - `@pytest.mark.soak` - Multi-hour sustained-load tests (deselected unless `-m` names the marker)
+- `@pytest.mark.runner_release` - Tests eligible for runner release validation
+- `@pytest.mark.runner` - Tests selected to run on GPU runner machines
 
 ## Quick Start
 
 ```bash
-# Run all tests against existing server (localhost:80, password Admin@123)
-make e2e
-
-# Custom password
-E2E_PASSWORD=123456 make e2e
+# Run all tests against the configured server (default localhost:80,
+# password Admin@123)
+uv run pytest -c e2e/pytest.ini e2e/tests -v
 
 # Smoke tests only
-E2E_TAGS=smoke make e2e
+uv run pytest -c e2e/pytest.ini e2e/tests -v -m smoke
 
 # Model tests on NVIDIA GPU
-E2E_TAGS=model E2E_GPU=nvidia make e2e
+uv run pytest -c e2e/pytest.ini e2e/tests -v -m "model and nvidia"
 
 # Deploy the session-shared server via Docker, then test
-E2E_TEST_MODE=deploy make e2e
+E2E_TEST_MODE=deploy uv run pytest -c e2e/pytest.ini e2e/tests -v
 
 # Deploy with a specific image
-E2E_TEST_MODE=deploy E2E_IMAGE=gpustack/gpustack:v0.5 make e2e
+E2E_TEST_MODE=deploy E2E_DOCKER_IMAGE=gpustack/gpustack:v0.5 \
+  uv run pytest -c e2e/pytest.ini e2e/tests -v
 
 # Deploy the enterprise edition image
-E2E_TEST_MODE=deploy E2E_EDITION=enterprise make e2e
+E2E_TEST_MODE=deploy E2E_EDITION=enterprise \
+  uv run pytest -c e2e/pytest.ini e2e/tests -v
 
-# Extra pytest args
-E2E_ARGS="-k test_version" make e2e
+# Single test / substring selection
+uv run pytest -c e2e/pytest.ini e2e/tests -v -k test_version
 ```
 
 ## Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `E2E_SERVER_URL` | GPUStack server URL | `http://localhost:80` |
-| `E2E_PASSWORD` | Admin password | `Admin@123` |
-| `E2E_TAGS` | Pytest markers (smoke, model, provider, route, stability) | - |
-| `E2E_GPU` | GPU type filter (nvidia, amd, ascend, cpu; comma-separated for mixed-GPU clusters) | `nvidia` |
+| `GPUSTACK_SERVER_URL` | GPUStack server URL | `http://localhost:80` |
+| `GPUSTACK_ADMIN_PASSWORD` | Admin password | `Admin@123` |
+| `GPUSTACK_API_KEY` | API key (optional) | - |
+| `E2E_CONFIG_FILE` | Config file path | `e2e/config.yaml` |
 | `E2E_TEST_MODE` | Test mode (auto, connect, deploy) | `auto` |
 | `E2E_EDITION` | Product edition (community, enterprise) | `community` |
-| `E2E_IMAGE` | Docker image for the deployed server | `gpustack/gpustack:dev` |
+| `E2E_LICENSE_FILE` | Enterprise license file imported after deployment (enterprise 2.3.1+) | - |
+| `E2E_DOCKER_IMAGE` | Docker image for the deployed server | `gpustack/gpustack:dev` |
 | `E2E_DOCKER_VERSION` | Image tag combined with the edition's repository when no image is set | `dev` |
 | `E2E_DOCKER_PORT` | Gateway port for the deployed server | `80` |
 | `E2E_DOCKER_HEALTH_TIMEOUT` | Server health wait timeout in seconds | `300` |
 | `E2E_SSH_HOST` | SSH target ([user@]host) for remote Docker execution | - |
 | `E2E_SSH_PORT` | SSH port | `22` |
-| `E2E_ARGS` | Additional pytest arguments | - |
+| `E2E_SKIP_CLEANUP` | Skip cleanup after tests | `false` |
+| `E2E_GPU_TYPE` | GPU type (comma-separated for mixed-GPU clusters) | Auto-detect |
+| `E2E_MODEL_SOURCE` | Model source for repository-based deployments (huggingface, model_scope) | `huggingface` |
+
+Run pytest from the repository root, as the examples above do: the e2e
+`pytest.ini` writes Allure results to `e2e/allure-results` relative to the
+working directory.
 
 ## Advanced Usage
 
@@ -637,22 +650,22 @@ E2E_ARGS="-k test_version" make e2e
 
 ```bash
 # Run specific test file
-uv run pytest e2e/tests/model/test_basic_deployment.py -v
+uv run pytest -c e2e/pytest.ini e2e/tests/model/test_model_deploy.py -v
 
 # Run with multiple markers
-uv run pytest e2e/tests -v -m "nvidia and vllm and smoke"
+uv run pytest -c e2e/pytest.ini e2e/tests -v -m "nvidia and vllm and smoke"
 
 # Exclude certain tests
-uv run pytest e2e/tests -v -m "not upgrade"
+uv run pytest -c e2e/pytest.ini e2e/tests -v -m "not upgrade"
 
 # Generate HTML report
-uv run pytest e2e/tests -v --html=e2e_report.html --self-contained-html
+uv run pytest -c e2e/pytest.ini e2e/tests -v --html=e2e_report.html --self-contained-html
 
 # Generate JUnit XML report (for CI)
-uv run pytest e2e/tests -v --junitxml=e2e_results.xml
+uv run pytest -c e2e/pytest.ini e2e/tests -v --junitxml=e2e_results.xml
 
 # Generate Allure report (requires allure CLI: brew install allure)
-uv run pytest e2e/tests -v --alluredir=e2e/allure-results
+uv run pytest -c e2e/pytest.ini e2e/tests -v --alluredir=e2e/allure-results
 allure serve e2e/allure-results
 ```
 
@@ -733,27 +746,7 @@ allure generate e2e/allure-results --clean -o e2e/allure-report
 | 26 | Airgap offline deployment: isolation proof, mirror image pull, local-path deploy + chat, registry outage negative control, version switch (offline upgrade) | airgap, installation, nvidia |
 | 27 | Engine soak: multi-replica sustained load with per-replica probing, canary answers, evidence capture, coverage gate and exposure accounting | soak, stability, vllm, slow, nvidia |
 | 28 | Detector check: an injected hang and crash are reported, captured and recovered from | stability, vllm, slow, nvidia |
-
-## Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `GPUSTACK_SERVER_URL` | GPUStack Server URL | `http://localhost:80` |
-| `GPUSTACK_ADMIN_PASSWORD` | Admin password | - |
-| `GPUSTACK_API_KEY` | API key (optional) | - |
-| `E2E_CONFIG_FILE` | Config file path | `e2e/config.yaml` |
-| `E2E_TEST_MODE` | Test mode (auto, connect, deploy) | `auto` |
-| `E2E_EDITION` | Product edition (community, enterprise) | `community` |
-| `E2E_LICENSE_FILE` | Enterprise license file imported after deployment (enterprise 2.3.1+) | - |
-| `E2E_DOCKER_IMAGE` | Docker image for deploy mode | `gpustack/gpustack:dev` |
-| `E2E_DOCKER_VERSION` | Image tag combined with the edition's repository when no image is set | `dev` |
-| `E2E_DOCKER_PORT` | Gateway port for the deployed server | `80` |
-| `E2E_DOCKER_HEALTH_TIMEOUT` | Server health wait timeout in seconds | `300` |
-| `E2E_SSH_HOST` | SSH target ([user@]host) for remote Docker execution | - |
-| `E2E_SSH_PORT` | SSH port | `22` |
-| `E2E_SKIP_CLEANUP` | Skip cleanup after tests | `false` |
-| `E2E_GPU_TYPE` | GPU type (comma-separated for mixed-GPU clusters) | Auto-detect |
-| `E2E_MODEL_SOURCE` | Model source for repository-based deployments (huggingface, model_scope) | `huggingface` |
+| 29 | Dense core matrix: strict OpenAI API contract, inference correctness and concurrent load, one arm per backend | dense, openai_api, inference_correctness, concurrency, model, vllm, sglang |
 
 ## Writing New Tests
 
