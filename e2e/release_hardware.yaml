@@ -20,8 +20,10 @@ routes:
     docker_runtime: nvidia
     gpu_model: NVIDIA GeForce RTX 4090
     compute_capability: "8.9"
-    cache_dir: /data/gpustack-e2e/cache
-    data_dir: /data/gpustack-e2e/data
+    # The machine has no /data mount; everything lives on the root LV and
+    # only the runner user's home is writable by the CI account.
+    cache_dir: /home/gha/gpustack-e2e/cache
+    data_dir: /home/gha/gpustack-e2e/data
     min_free_gb: 50
 
   - match:
