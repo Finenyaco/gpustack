@@ -195,7 +195,7 @@ class ModelsConfig:
     # so they must exist there (e.g. set ModelScope IDs when switching to
     # model_scope).
     source: str = MODEL_SOURCE_HUGGINGFACE
-    default_model: str = "Qwen/Qwen2.5-0.5B-Instruct"
+    default_model: str = "Qwen/Qwen3-0.6B"
     # Quantized model for quantization deployment tests
     quantized_model: str = "Qwen/Qwen3-8B-FP8"
     catalog_model: str = "Qwen3-0.6B"
