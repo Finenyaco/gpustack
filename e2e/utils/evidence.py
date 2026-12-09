@@ -254,6 +254,8 @@ class ReleaseValidator:
         artifacts_dir: str,
         runner: Optional[dict] = None,
         reporter: Optional[ReleaseReporter] = None,
+        server_container: str = "",
+        server_image: str = "",
     ):
         self.client = client
         self.docker_manager = docker_manager
@@ -262,10 +264,49 @@ class ReleaseValidator:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.runner = runner
         self.reporter = reporter
+        self.server_container = server_container
+        self.expected_server_image = server_image
         self.expected_runtime_versions = expected_runtime_packages(target, runner or {})
         self.models: List[dict] = []
         self._workers = None
+        self._record_server_evidence()
         self._write_manifest()
+
+    def _record_server_evidence(self) -> None:
+        """Attach the shared server's image evidence to the manifest.
+
+        An inspection failure becomes a provenance problem decided later
+        (INCONCLUSIVE); raising here would turn a fixture setup error into
+        a test FAIL and hide the real verdict.
+        """
+        if self.reporter is None or not self.server_container:
+            return
+        evidence = {
+            "server_container": self.server_container,
+            "server_image_expected": self.expected_server_image,
+        }
+        try:
+            inspected = self.docker_manager.inspect_container(self.server_container)
+        except Exception as exc:
+            evidence["server_image_error"] = str(exc)
+            self.reporter.set_server_evidence(evidence)
+            return
+        actual = inspected.get("image") or ""
+        evidence.update(
+            {
+                "server_image_id": inspected.get("image_id", ""),
+                "server_image_digest": inspected.get("image_digest", ""),
+            }
+        )
+        if self.expected_server_image and actual != self.expected_server_image:
+            # Leave server_image empty so the final decision becomes
+            # INCONCLUSIVE instead of trusting an unexpected build.
+            evidence["server_image_error"] = (
+                f"expected {self.expected_server_image}, actual {actual}"
+            )
+        else:
+            evidence["server_image"] = actual
+        self.reporter.set_server_evidence(evidence)
 
     def _worker_map(self) -> Dict[int, dict]:
         if self._workers is None:
@@ -354,7 +395,8 @@ class ReleaseValidator:
         return {
             "container": container,
             "image": inspected.get("image"),
-            "image_digest": inspected.get("image_digest"),
+            "image_id": inspected.get("image_id", ""),
+            "image_digest": inspected.get("image_digest", ""),
             "runtime_versions": actual_versions,
             "engine_check": "passed",
         }
@@ -366,6 +408,9 @@ class ReleaseValidator:
             "model_name": model.get("name"),
             "backend": model.get("backend"),
             "backend_version": model.get("backend_version"),
+            "source": model.get("source"),
+            "huggingface_repo_id": model.get("huggingface_repo_id"),
+            "model_scope_model_id": model.get("model_scope_model_id"),
             "trusted": False,
             "instances": [],
         }

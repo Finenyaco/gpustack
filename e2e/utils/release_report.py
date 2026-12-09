@@ -1,4 +1,4 @@
-"""Secret-free outcome reporting for engine release validation."""
+"""Secret-free outcome reporting for runner release validation."""
 
 import json
 from dataclasses import asdict
@@ -25,11 +25,16 @@ class ReleaseReporter:
         target: EngineTarget,
         selection: SelectionPlan,
         artifacts_dir: str,
+        provenance: Optional[dict] = None,
     ):
         self.target = target
         self.selection = selection
         self.artifacts_dir = Path(artifacts_dir)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self.provenance = dict(provenance or {})
+        self.reconciliation: List[str] = []
+        self.junit: Optional[dict] = None
+        self.catalog_required = False
         self.runner: Optional[dict] = None
         self.hardware: Optional[dict] = None
         self.tests: List[dict] = []
@@ -71,6 +76,37 @@ class ReleaseReporter:
         self.models.append(model)
         self._write()
 
+    def set_selection_evidence(self, selected_nodeids: List[str]) -> None:
+        """Record the final parametrized selection that powers the run."""
+        self.provenance["selected_test_count"] = len(selected_nodeids)
+        self.provenance["selected_nodeids"] = list(selected_nodeids)
+        self._write()
+
+    def set_server_evidence(self, evidence: dict) -> None:
+        """Merge shared-server image evidence into the provenance block."""
+        self.provenance.update(evidence)
+        self._write()
+
+    def record_reconciliation(self, reason: str) -> None:
+        """Record a JUnit reconciliation problem for the final decision."""
+        if reason not in self.reconciliation:
+            self.reconciliation.append(reason)
+        self._write()
+
+    def set_junit_evidence(self, path: str, problem: Optional[str]) -> None:
+        """Record the JUnit report location and its reconciliation verdict."""
+        self.junit = {"path": path, "problem": problem}
+        self._write()
+
+    def require_catalog(self) -> None:
+        """Mark the run as one that must prove its runner catalog."""
+        self.catalog_required = True
+
+    def set_catalog_evidence(self, evidence: dict) -> None:
+        """Record the effective server runner catalog in the provenance."""
+        self.provenance["catalog"] = evidence
+        self._write()
+
     def case_id(self, nodeid: str) -> str:
         base = base_nodeid(nodeid)
         target = next(
@@ -108,6 +144,16 @@ class ReleaseReporter:
             "out_of_scope": list(self.selection.out_of_scope),
         }
 
+    def _catalog_problem(self) -> Optional[str]:
+        """Why the required runner catalog evidence is untrustworthy."""
+        if not self.catalog_required:
+            return None
+        catalog = self.provenance.get("catalog") or {}
+        expected = catalog.get("expected_sha256")
+        if not expected or expected != catalog.get("server_sha256"):
+            return "Runner catalog evidence missing or hashes do not match"
+        return None
+
     def _decide(self, exit_code: int) -> tuple[ReleaseStatus, List[str]]:
         if self.early_status is not None:
             return self.early_status, list(self.early_reasons)
@@ -126,6 +172,22 @@ class ReleaseReporter:
             return ReleaseStatus.FAIL, [
                 f"{test['nodeid']} {test['when']} failed" for test in failed
             ]
+        # Provenance and reconciliation gaps are judged after real failures
+        # so an INCONCLUSIVE verdict never hides a FAIL.
+        missing_provenance = [
+            name
+            for name in ("gpustack_git_sha", "server_image")
+            if not str(self.provenance.get(name) or "").strip()
+        ]
+        if missing_provenance:
+            return ReleaseStatus.INCONCLUSIVE, [
+                f"Provenance incomplete: missing {', '.join(missing_provenance)}"
+            ]
+        catalog_problem = self._catalog_problem()
+        if catalog_problem:
+            return ReleaseStatus.INCONCLUSIVE, [catalog_problem]
+        if self.reconciliation:
+            return ReleaseStatus.INCONCLUSIVE, list(self.reconciliation)
         skipped = [
             test
             for test in self.tests
@@ -180,11 +242,13 @@ class ReleaseReporter:
 
     def build_manifest(self, summary: Optional[dict] = None) -> dict:
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "target": asdict(self.target),
+            "provenance": self.provenance,
             "selection": self._selection_data(),
             "runner": self.runner,
             "hardware": self.hardware,
+            "junit": self.junit,
             "tests": self.tests,
             "models": self.models,
             "summary": summary

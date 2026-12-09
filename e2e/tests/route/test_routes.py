@@ -96,6 +96,7 @@ def _assert_chi2_distribution(counts: dict, weights: dict) -> None:
         json.dumps(
             {"requests": total, "counts": counts, "weights": weights, "chi2": chi2},
             indent=2,
+            ensure_ascii=False,
         ),
         name="Traffic distribution",
         attachment_type=allure.attachment_type.JSON,
@@ -220,7 +221,7 @@ def _wait_route_served_by(
 @allure.feature("Routes")
 @allure.story("Route Lifecycle")
 @pytest.mark.route
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestRouteLifecycle:
     """Route lifecycle tests.
 
@@ -250,7 +251,7 @@ class TestRouteLifecycle:
             )
             cleanup_routes.append(route["id"])
             allure.attach(
-                json.dumps(route, indent=2, default=str),
+                json.dumps(route, indent=2, default=str, ensure_ascii=False),
                 name="Created route",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -275,7 +276,7 @@ class TestRouteLifecycle:
                 targets=updated_targets,
             )
             allure.attach(
-                json.dumps(updated, indent=2, default=str),
+                json.dumps(updated, indent=2, default=str, ensure_ascii=False),
                 name="Updated route",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -291,7 +292,7 @@ class TestRouteLifecycle:
 @allure.feature("Routes")
 @allure.story("Fallback Route")
 @pytest.mark.route
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestFallbackRoute:
     """Fallback Route tests.
 
@@ -368,7 +369,7 @@ class TestFallbackRoute:
             )
             cleanup_routes.append(route["id"])
             allure.attach(
-                json.dumps(route, indent=2, default=str),
+                json.dumps(route, indent=2, default=str, ensure_ascii=False),
                 name="Created fallback route",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -378,7 +379,7 @@ class TestFallbackRoute:
         with allure.step("Access the primary model under normal conditions"):
             response = wait_for_model_serving(gpustack_client, route["name"])
             allure.attach(
-                json.dumps(response, indent=2),
+                json.dumps(response, indent=2, ensure_ascii=False),
                 name="Route response",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -405,7 +406,7 @@ class TestFallbackRoute:
                 gpustack_client, route["name"], standby_name
             )
             allure.attach(
-                json.dumps(response, indent=2),
+                json.dumps(response, indent=2, ensure_ascii=False),
                 name="Fallback response",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -513,7 +514,7 @@ class TestRouteWeightDistribution:
             ],
         )
         allure.attach(
-            json.dumps(route, indent=2, default=str),
+            json.dumps(route, indent=2, default=str, ensure_ascii=False),
             name=f"Route {name}",
             attachment_type=allure.attachment_type.JSON,
         )
@@ -576,7 +577,10 @@ class TestRouteWeightDistribution:
             if errors == 0 and share > 0.5:
                 if census:
                     allure.attach(
-                        json.dumps({"census": census, "last_probe": last_probe}),
+                        json.dumps(
+                            {"census": census, "last_probe": last_probe},
+                            ensure_ascii=False,
+                        ),
                         name="Weight-update convergence errors",
                         attachment_type=allure.attachment_type.JSON,
                     )
@@ -666,7 +670,7 @@ class TestRouteWeightDistribution:
                 }
             assert len(layout[self.MODEL_A]["instances"]) == self.REPLICAS_A
             allure.attach(
-                json.dumps(layout, indent=2),
+                json.dumps(layout, indent=2, ensure_ascii=False),
                 name="Model-instance layout",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -674,7 +678,7 @@ class TestRouteWeightDistribution:
         with allure.step("Record per-replica request counter baseline"):
             baseline = _query_instance_request_counts(gpustack_client, model_ids)
             allure.attach(
-                json.dumps(baseline, indent=2),
+                json.dumps(baseline, indent=2, ensure_ascii=False),
                 name="Instance counter baseline",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -704,7 +708,7 @@ class TestRouteWeightDistribution:
                     instance["requests"] = requests
                     instance["share"] = requests / DISTRIBUTION_REQUESTS
             allure.attach(
-                json.dumps(layout, indent=2),
+                json.dumps(layout, indent=2, ensure_ascii=False),
                 name="Model-instance traffic",
                 attachment_type=allure.attachment_type.JSON,
             )
@@ -775,7 +779,7 @@ class TestRouteWeightDistribution:
                 targets=flipped_targets,
             )
             allure.attach(
-                json.dumps(updated, indent=2, default=str),
+                json.dumps(updated, indent=2, default=str, ensure_ascii=False),
                 name="Updated route",
                 attachment_type=allure.attachment_type.JSON,
             )

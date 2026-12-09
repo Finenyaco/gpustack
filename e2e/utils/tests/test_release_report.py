@@ -34,13 +34,19 @@ def _execution_target() -> ExecutionTarget:
     )
 
 
-def _reporter(tmp_path, selection=None) -> ReleaseReporter:
+def _reporter(tmp_path, selection=None, provenance=None) -> ReleaseReporter:
     if selection is None:
         selection = SelectionPlan(targets=[_execution_target()])
+    if provenance is None:
+        provenance = {
+            "gpustack_git_sha": "a" * 40,
+            "server_image": "gpustack/gpustack:dev",
+        }
     return ReleaseReporter(
         target=_target(),
         selection=selection,
         artifacts_dir=str(tmp_path),
+        provenance=provenance,
     )
 
 
@@ -143,7 +149,7 @@ def test_no_runner_is_recorded_without_a_validator(tmp_path):
 
     assert summary["status"] == "NO_RUNNER"
     assert summary["exit_code"] == 1
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert manifest["summary"]["status"] == "NO_RUNNER"
     assert manifest["runner"] is None
     assert reporter.build_manifest(summary) == manifest
@@ -192,3 +198,130 @@ def test_manifest_does_not_record_credentials(tmp_path):
 
     for forbidden in ('"env"', '"api_key"', '"password"', '"token"'):
         assert forbidden not in content
+
+
+def test_incomplete_provenance_is_inconclusive(tmp_path):
+    reporter = _reporter(tmp_path, provenance={})
+    _pass(reporter)
+
+    summary = reporter.finish(exit_code=0)
+
+    assert summary["status"] == "INCONCLUSIVE"
+    assert "Provenance incomplete" in summary["reasons"][0]
+    assert "gpustack_git_sha" in summary["reasons"][0]
+    assert "server_image" in summary["reasons"][0]
+
+
+def test_failure_beats_missing_provenance(tmp_path):
+    reporter = _reporter(tmp_path, provenance={})
+    reporter.record_test(NODEID, "call", "failed")
+
+    summary = reporter.finish(exit_code=1)
+
+    assert summary["status"] == "FAIL"
+
+
+def test_reconciliation_problem_is_inconclusive(tmp_path):
+    reporter = _reporter(tmp_path)
+    _pass(reporter)
+    reporter.record_reconciliation("JUnit report is missing: x")
+
+    summary = reporter.finish(exit_code=0)
+
+    assert summary["status"] == "INCONCLUSIVE"
+    assert "JUnit report is missing" in summary["reasons"][0]
+
+
+def test_failure_beats_a_reconciliation_problem(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.record_test(NODEID, "call", "failed")
+    reporter.record_reconciliation("failed set mismatch")
+
+    summary = reporter.finish(exit_code=1)
+
+    assert summary["status"] == "FAIL"
+
+
+def test_manifest_records_provenance_and_junit_blocks(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.set_selection_evidence(["tests/model/test_a.py::test_x[nvidia]"])
+    reporter.set_server_evidence(
+        {
+            "server_container": "gpustack-e2e-run-1-shared-server",
+            "server_image": "gpustack/gpustack:dev",
+            "server_image_id": "sha256:aaa",
+            "server_image_digest": "sha256:bbb",
+        }
+    )
+    reporter.set_junit_evidence("/tmp/junit.xml", None)
+    _pass(reporter)
+    reporter.finish(exit_code=0)
+
+    manifest = json.loads((tmp_path / "run-manifest.json").read_text())
+
+    assert manifest["provenance"]["gpustack_git_sha"] == "a" * 40
+    assert manifest["provenance"]["selected_test_count"] == 1
+    assert manifest["provenance"]["selected_nodeids"] == [
+        "tests/model/test_a.py::test_x[nvidia]"
+    ]
+    assert manifest["provenance"]["server_image"] == "gpustack/gpustack:dev"
+    assert manifest["provenance"]["server_image_digest"] == "sha256:bbb"
+    assert manifest["junit"] == {"path": "/tmp/junit.xml", "problem": None}
+
+
+def test_required_catalog_evidence_gates_the_trust_decision(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.require_catalog()
+    _pass(reporter)
+
+    summary = reporter.finish(exit_code=0)
+
+    assert summary["status"] == "INCONCLUSIVE"
+    assert "catalog" in summary["reasons"][0]
+
+
+def test_required_catalog_hash_mismatch_is_inconclusive(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.require_catalog()
+    reporter.set_catalog_evidence(
+        {
+            "delivery": "custom-runner-source",
+            "expected_sha256": "a" * 64,
+            "server_sha256": "b" * 64,
+        }
+    )
+    _pass(reporter)
+
+    summary = reporter.finish(exit_code=0)
+
+    assert summary["status"] == "INCONCLUSIVE"
+    assert "do not match" in summary["reasons"][0]
+
+
+def test_matching_catalog_evidence_keeps_a_pass(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.require_catalog()
+    reporter.set_catalog_evidence(
+        {
+            "delivery": "custom-runner-source",
+            "package_version": "0.1.34",
+            "expected_sha256": "a" * 64,
+            "server_sha256": "a" * 64,
+            "entry_count": 120,
+        }
+    )
+    _pass(reporter)
+
+    summary = reporter.finish(exit_code=0)
+
+    assert summary["status"] == "PASS"
+
+
+def test_failure_beats_a_missing_catalog(tmp_path):
+    reporter = _reporter(tmp_path)
+    reporter.require_catalog()
+    reporter.record_test(NODEID, "call", "failed")
+
+    summary = reporter.finish(exit_code=1)
+
+    assert summary["status"] == "FAIL"

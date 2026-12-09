@@ -91,9 +91,42 @@ def _field_mismatches(expected, actual, path: str) -> List[str]:
                 _field_mismatches(value, actual.get(key), f"{path}.{key}")
             )
         return mismatches
+    if isinstance(expected, list):
+        # Element-wise recursion gives lists the same subset semantics as
+        # dicts: the server echoes stored objects back with every optional
+        # field present, so exact equality would reject an exact match.
+        actual = actual if isinstance(actual, list) else []
+        if len(actual) != len(expected):
+            return [path]
+        mismatches = []
+        for index, (expected_item, actual_item) in enumerate(zip(expected, actual)):
+            mismatches.extend(
+                _field_mismatches(expected_item, actual_item, f"{path}[{index}]")
+            )
+        return mismatches
     if path == "categories" and isinstance(actual, list):
         return [] if sorted(actual) == sorted(expected) else [path]
     return [] if actual == expected else [path]
+
+
+def _role_layout(roles: Optional[List[dict]]) -> Dict[str, int]:
+    """Map role name to replica count, the comparable part of a role list."""
+    return {role.get("name"): role.get("replicas") for role in roles or []}
+
+
+def _assert_role_layout_reusable(
+    name: str, model: dict, requested_roles: List[dict]
+) -> None:
+    """Reject a leftover whose role names differ from the request.
+
+    Role replica counts are restorable state, converged on reuse; the set of
+    role names is the group's identity and cannot be reconciled in place.
+    """
+    if set(_role_layout(model.get("roles"))) != set(_role_layout(requested_roles)):
+        raise ModelCompatibilityError(
+            f"Model {name} is incompatible; fields: roles. "
+            "Use a fresh run namespace or remove the leftover model"
+        )
 
 
 def assert_model_compatible(
@@ -392,7 +425,10 @@ class ModelHelper:
         """Deploy a model from a source unless one with the same name exists.
 
         A stopped leftover model (replicas == 0) is scaled back to the
-        requested replica count before waiting for readiness.
+        requested replica count before waiting for readiness. For a
+        disaggregated group (``roles`` given), the leftover's role names must
+        match the request, and a differing xPyD ratio is converged to the
+        requested role replica counts before reuse.
 
         Args:
             repo_id: Repository ID on the source
@@ -413,6 +449,7 @@ class ModelHelper:
         model = self.client.get_model_by_name(name)
         if model is not None:
             self._assert_reuse_allowed(name)
+            requested_roles = kwargs.get("roles")
             assert_model_compatible(
                 model,
                 backend=kwargs.get("backend"),
@@ -422,10 +459,20 @@ class ModelHelper:
                 expected_fields={
                     key: value
                     for key, value in kwargs.items()
-                    if key not in ("replicas", "backend_version")
+                    if key not in ("replicas", "roles", "backend_version")
                 },
             )
+            if requested_roles is not None:
+                _assert_role_layout_reusable(name, model, requested_roles)
             logger.info(f"Model '{name}' already exists (id={model['id']}), reusing")
+            if requested_roles is not None and _role_layout(
+                model.get("roles")
+            ) != _role_layout(requested_roles):
+                logger.info(
+                    f"Model '{name}' has a different xPyD ratio, converging "
+                    f"roles to {_role_layout(requested_roles)}"
+                )
+                model = self.client.update_model(model["id"], roles=requested_roles)
             if not model.get("replicas"):
                 replicas = kwargs.get("replicas", 1)
                 logger.info(

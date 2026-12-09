@@ -28,6 +28,41 @@ def _model(**overrides) -> dict:
     return model
 
 
+# Per-role override fields the server echoes back on every role.
+_ROLE_OVERRIDE_KEYS = (
+    "backend",
+    "backend_version",
+    "image_name",
+    "run_command",
+    "backend_parameters",
+    "env",
+    "env_mode",
+    "gpu_selector",
+    "worker_selector",
+    "gpu_type_selector",
+    "extended_kv_cache",
+    "speculative_config",
+    "lora_list",
+    "dependencies",
+    "resources",
+)
+
+
+def _server_roles(prefill: int = 1, decode: int = 1, router: int = 1) -> list:
+    """Role list shaped like the server response, override fields as nulls."""
+    counts = (("prefill", prefill), ("decode", decode), ("router", router))
+    return [
+        {"name": name, "replicas": count, **{key: None for key in _ROLE_OVERRIDE_KEYS}}
+        for name, count in counts
+    ]
+
+
+def _requested_roles(prefill: int = 1, decode: int = 1, router: int = 1) -> list:
+    """Role list shaped like a deployment request: name and replicas only."""
+    counts = (("prefill", prefill), ("decode", decode), ("router", router))
+    return [{"name": name, "replicas": count} for name, count in counts]
+
+
 def test_identical_model_can_be_reused():
     model = _model()
 
@@ -214,3 +249,79 @@ def test_pinned_image_is_passed_to_the_deployment_request():
     )
 
     assert client.create_model.call_args.kwargs["image_name"] == "custom/runner:v1"
+
+
+def test_server_expanded_roles_do_not_block_reuse():
+    model = _model(roles=_server_roles())
+
+    assert_model_compatible(
+        model,
+        backend="vLLM",
+        backend_version="0.32.0",
+        expected_fields={"roles": _requested_roles()},
+    )
+
+
+def test_list_contents_still_must_match():
+    with pytest.raises(ModelCompatibilityError, match="backend_parameters"):
+        assert_model_compatible(
+            _model(backend_parameters=["--max-model-len=4096"]),
+            backend="vLLM",
+            expected_fields={"backend_parameters": ["--max-model-len=8192"]},
+        )
+
+
+def test_role_names_must_match_for_reuse():
+    client = Mock()
+    client.get_model_by_name.return_value = _model(roles=_server_roles())
+    helper = ModelHelper(client)
+
+    with pytest.raises(ModelCompatibilityError, match="roles"):
+        helper.get_or_deploy_model(
+            repo_id="Qwen/Qwen3-0.6B",
+            name="e2e-model",
+            backend="vLLM",
+            backend_version="0.32.0",
+            roles=_requested_roles()[:2],
+            wait=False,
+        )
+
+    client.update_model.assert_not_called()
+
+
+def test_matching_role_layout_is_reused_without_update():
+    client = Mock()
+    client.get_model_by_name.return_value = _model(roles=_server_roles())
+    helper = ModelHelper(client)
+
+    model, created = helper.get_or_deploy_model(
+        repo_id="Qwen/Qwen3-0.6B",
+        name="e2e-model",
+        backend="vLLM",
+        backend_version="0.32.0",
+        roles=_requested_roles(),
+        wait=False,
+    )
+
+    assert created is False
+    client.update_model.assert_not_called()
+
+
+def test_leftover_role_replicas_are_converged_on_reuse():
+    client = Mock()
+    client.get_model_by_name.return_value = _model(roles=_server_roles(prefill=2))
+    client.update_model.return_value = _model(roles=_server_roles())
+    helper = ModelHelper(client)
+
+    model, created = helper.get_or_deploy_model(
+        repo_id="Qwen/Qwen3-0.6B",
+        name="e2e-model",
+        backend="vLLM",
+        backend_version="0.32.0",
+        roles=_requested_roles(),
+        wait=False,
+    )
+
+    assert created is False
+    client.update_model.assert_called_once()
+    assert client.update_model.call_args.kwargs["roles"] == _requested_roles()

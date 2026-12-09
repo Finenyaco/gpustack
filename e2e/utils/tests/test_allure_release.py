@@ -72,7 +72,7 @@ def test_release_status_and_manifest_are_written(
 
     result = _single_result(tmp_path)
     assert result["status"] == allure_status
-    assert result["name"] == f"Engine Release Validation: {target_id}"
+    assert result["name"] == f"Runner Release Validation: {target_id}"
     assert result["stage"] == "finished"
     assert result["statusDetails"]["message"]
     parameters = {item["name"]: item["value"] for item in result["parameters"]}
@@ -83,7 +83,7 @@ def test_release_status_and_manifest_are_written(
         "trusted": str(release_status == ReleaseStatus.PASS.value).lower(),
     }
     labels = {item["name"]: item["value"] for item in result["labels"]}
-    assert labels["feature"] == "Engine Release Validation"
+    assert labels["feature"] == "Runner Release Validation"
     assert labels["story"] == "Release Validation Summary"
 
     attachment = result["attachments"][0]
@@ -140,8 +140,10 @@ def test_allure_write_failure_does_not_change_release_exit_code(monkeypatch, tmp
     reporter.build_manifest.return_value = manifest
     reporter.target = SimpleNamespace(target_id="target-a")
     reporter.artifacts_dir = tmp_path
+    reporter.provenance = {}
     config = Mock()
     config._release_reporter = reporter
+    config.option = SimpleNamespace(xmlpath=None)
     config.getoption.return_value = str(tmp_path)
     session = SimpleNamespace(config=config, exitstatus=0)
     write_summary = Mock(side_effect=RuntimeError("Allure unavailable"))

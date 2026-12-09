@@ -58,3 +58,42 @@ def test_docker_port_environment_override(tmp_path, monkeypatch):
     config = load_config(str(tmp_path / "missing.yaml"))
 
     assert config.docker.port == 8088
+
+
+def test_inspect_container_separates_image_id_from_registry_digest():
+    manager = _manager()
+    manager._run_command = Mock(
+        return_value=subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                "gpustack/gpustack:dev\tsha256:local-id\t"
+                '["gpustack/gpustack@sha256:registry-digest"]\n'
+            ),
+            stderr="",
+        )
+    )
+
+    inspected = manager.inspect_container("server")
+
+    assert inspected == {
+        "image": "gpustack/gpustack:dev",
+        "image_id": "sha256:local-id",
+        "image_digest": "sha256:registry-digest",
+    }
+
+
+def test_inspect_container_digest_is_empty_without_repo_digests():
+    manager = _manager()
+    manager._run_command = Mock(
+        return_value=subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpustack/gpustack:dev\tsha256:local-id\t[]\n",
+            stderr="",
+        )
+    )
+
+    inspected = manager.inspect_container("server")
+
+    assert inspected["image_digest"] == ""

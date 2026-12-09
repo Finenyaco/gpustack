@@ -1,4 +1,4 @@
-"""Allure summary output for engine release validation."""
+"""Allure summary output for runner release validation."""
 
 import hashlib
 import json
@@ -55,7 +55,7 @@ def write_release_summary(alluredir: str, target_id: str, manifest: dict) -> Non
         attachment_source,
     )
     result = TestResult(
-        name=f"Engine Release Validation: {target_id}",
+        name=f"Runner Release Validation: {target_id}",
         status=_ALLURE_STATUSES[release_status],
         statusDetails=StatusDetails(message=message),
         stage="finished",
@@ -81,7 +81,7 @@ def write_release_summary(alluredir: str, target_id: str, manifest: dict) -> Non
         fullName=f"e2e.release.{history_id}",
         labels=[
             Label(name="epic", value="GPUStack Release Regression"),
-            Label(name="feature", value="Engine Release Validation"),
+            Label(name="feature", value="Runner Release Validation"),
             Label(name="story", value="Release Validation Summary"),
         ],
     )

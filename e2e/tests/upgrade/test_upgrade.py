@@ -338,7 +338,7 @@ def _run_upgrade_flow(
             with allure.step("Verify model inference after upgrade"):
                 response = wait_for_model_serving(client, model["name"])
                 allure.attach(
-                    json.dumps(response, indent=2),
+                    json.dumps(response, indent=2, ensure_ascii=False),
                     name="Model inference response",
                     attachment_type=allure.attachment_type.JSON,
                 )

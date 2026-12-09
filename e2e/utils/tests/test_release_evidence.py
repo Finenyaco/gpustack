@@ -61,7 +61,7 @@ def _instance(instance_id=1, role=None, **overrides) -> dict:
     return instance
 
 
-def _validator(instances) -> ReleaseValidator:
+def _validator(instances, **kwargs) -> ReleaseValidator:
     client = Mock()
     client.list_model_instances.return_value = {"items": instances}
     client.list_workers.return_value = {"items": [_worker()]}
@@ -73,19 +73,76 @@ def _validator(instances) -> ReleaseValidator:
     ]
     docker.inspect_container.return_value = {
         "image": "gpustack/runner:cuda12.9-vllm0.32.0",
-        "image_digest": "sha256:abc",
+        "image_id": "sha256:abc",
+        "image_digest": "sha256:def",
     }
     docker.exec_command.return_value = Mock(
         returncode=0,
         stdout=json.dumps({"vllm": "0.32.0+cu129"}),
         stderr="",
     )
-    return ReleaseValidator(
-        client=client,
-        docker_manager=docker,
-        target=_target(),
-        artifacts_dir="/tmp/release-evidence-test",
+    validator_kwargs = {
+        "client": client,
+        "docker_manager": docker,
+        "target": _target(),
+        "artifacts_dir": "/tmp/release-evidence-test",
+    }
+    validator_kwargs.update(kwargs)
+    return ReleaseValidator(**validator_kwargs)
+
+
+def test_server_evidence_is_recorded_on_init():
+    reporter = Mock()
+
+    _validator(
+        [],
+        reporter=reporter,
+        server_container="run-1-shared-server",
+        server_image="gpustack/runner:cuda12.9-vllm0.32.0",
     )
+
+    evidence = reporter.set_server_evidence.call_args.args[0]
+    assert evidence["server_container"] == "run-1-shared-server"
+    assert evidence["server_image"] == "gpustack/runner:cuda12.9-vllm0.32.0"
+    assert evidence["server_image_id"] == "sha256:abc"
+    assert evidence["server_image_digest"] == "sha256:def"
+
+
+def test_server_inspect_failure_records_a_problem_instead_of_raising():
+    reporter = Mock()
+    validator = _validator([], reporter=reporter, server_container="run-1-server")
+
+    def boom(_container):
+        raise RuntimeError("docker inspect failed")
+
+    validator.docker_manager.inspect_container.side_effect = boom
+    validator._record_server_evidence()
+
+    evidence = reporter.set_server_evidence.call_args.args[0]
+    assert "docker inspect failed" in evidence["server_image_error"]
+    assert not evidence.get("server_image")
+
+
+def test_server_image_mismatch_leaves_the_image_untrusted():
+    reporter = Mock()
+    validator = _validator(
+        [],
+        reporter=reporter,
+        server_container="run-1-server",
+        server_image="gpustack/gpustack:expected",
+    )
+    validator.docker_manager.inspect_container.return_value = {
+        "image": "gpustack/gpustack:actual",
+        "image_id": "sha256:abc",
+        "image_digest": "",
+    }
+
+    validator._record_server_evidence()
+
+    evidence = reporter.set_server_evidence.call_args.args[0]
+    assert "expected" in evidence["server_image_error"]
+    assert "actual" in evidence["server_image_error"]
+    assert not evidence.get("server_image")
 
 
 def test_every_engine_instance_is_checked_and_recorded(monkeypatch):
@@ -107,6 +164,24 @@ def test_every_engine_instance_is_checked_and_recorded(monkeypatch):
     assert validator.docker_manager.exec_command.call_count == 2
     attach.assert_called_once()
     assert json.loads(attach.call_args.args[0]) == evidence
+
+
+def test_model_evidence_records_source_and_repository(monkeypatch):
+    validator = _validator([_instance(1)])
+    monkeypatch.setattr("e2e.utils.evidence.allure.attach", Mock())
+    model = {
+        "id": 10,
+        "name": "model-a",
+        "backend": "vLLM",
+        "backend_version": "0.32.0",
+        "source": "huggingface",
+        "huggingface_repo_id": "Qwen/Qwen3-0.6B",
+    }
+
+    evidence = validator.validate_model(model)
+
+    assert evidence["source"] == "huggingface"
+    assert evidence["huggingface_repo_id"] == "Qwen/Qwen3-0.6B"
 
 
 def test_one_stale_instance_fails_the_whole_model(monkeypatch):
