@@ -141,6 +141,10 @@ jobs:
     needs: plan
     strategy:
       fail-fast: false
+      # The per-runner-label concurrency group keeps one running and one
+      # pending job; a newer pending leg cancels the older pending one, so
+      # same-run legs on one machine must start strictly in turn.
+      max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner_label }}
     timeout-minutes: 360
@@ -259,6 +263,7 @@ jobs:
             ${{ env.ARTIFACTS_DIR }}
             ${{ runner.temp }}/plan
             ${{ runner.temp }}/diagnostics
+            ${{ runner.temp }}/allure-results
           if-no-files-found: warn
       - name: Clean up the run
         if: always()
