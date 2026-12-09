@@ -97,6 +97,7 @@ dev = [
     "flake8-bugbear>=24.4.26",
     "black>=26.10.1",
     "pytest>=8.2.0",
+    "allure-pytest>=2.16.2",
     "httpx-aiohttp>=0.1.4",
     "deptry>=0.16.1",
     "pre-commit>=3.7.1",
