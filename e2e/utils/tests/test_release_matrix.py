@@ -108,8 +108,8 @@ def _sglang_target(accelerator="cuda", compute_capability="") -> EngineTarget:
 def test_builtin_matrix_has_unique_release_cases():
     matrix = load_release_matrix()
 
-    assert len(matrix.cases) == 62
-    assert len(matrix.by_nodeid()) == 62
+    assert len(matrix.cases) == 63
+    assert len(matrix.by_nodeid()) == 63
 
 
 @pytest.mark.parametrize(
