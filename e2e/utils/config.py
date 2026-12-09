@@ -178,8 +178,8 @@ class MultimodalModels:
     """Multimodal model configuration."""
 
     image: str = "Tongyi-MAI/Z-Image-Turbo"
-    tts: str = "FunAudioLLM/CosyVoice2-0.5B"
-    asr: str = "Systran/faster-whisper-small"
+    tts: str = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+    asr: str = "Qwen/Qwen3-ASR-0.6B"
     # Voice used by the TTS inference check; must be one the configured TTS
     # model supports (Qwen3-TTS: vivian, serena, uncle_fu, dylan, eric,
     # ryan, aiden, ono_anna, sohee)
