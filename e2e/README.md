@@ -481,7 +481,7 @@ separate files under `artifacts_dir`.
 
 ### CI workflow (landed, not enabled)
 
-`.github/workflows/e2e-engine-release.yml` runs the same validation as three
+`.github/workflows/e2e-runner-release.yml` runs the same validation as three
 jobs: `plan` (diff the baseline catalog — the lockfile's gpustack-runner —
 against a candidate package and plan one validate job per added or changed
 coordinate), `validate` (the pytest release run on the self-hosted GPU machine

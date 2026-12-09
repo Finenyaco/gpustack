@@ -1,4 +1,4 @@
-name: E2E Engine Release Validation
+name: E2E Runner Release Validation
 
 # Not enabled yet: this workflow is landed for review only. Enable and
 # wire the runner-repo pack notification separately.

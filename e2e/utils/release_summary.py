@@ -62,6 +62,7 @@ def _section_models(manifest: dict) -> list:
     lines = ["## Models and instances", ""]
     lines.append(_row(("Model", "Backend", "Version", "Trusted", "Error")))
     lines.append(_row(("---", "---", "---", "---", "---")))
+    instance_rows = []
     for model in models:
         lines.append(
             _row(
@@ -75,10 +76,10 @@ def _section_models(manifest: dict) -> list:
             )
         )
         for instance in model.get("instances") or []:
-            lines.append(
+            instance_rows.append(
                 _row(
                     (
-                        f"  - {instance.get('instance_name')}",
+                        instance.get("instance_name"),
                         instance.get("role") or "",
                         (instance.get("runtime_versions") or {}),
                         instance.get("engine_check", ""),
@@ -86,6 +87,23 @@ def _section_models(manifest: dict) -> list:
                     )
                 )
             )
+    if instance_rows:
+        lines.append("")
+        lines.append("### Instances")
+        lines.append("")
+        lines.append(
+            _row(
+                (
+                    "Instance",
+                    "Role",
+                    "Runtime versions",
+                    "Engine check",
+                    "Image digest",
+                )
+            )
+        )
+        lines.append(_row(("---", "---", "---", "---", "---")))
+        lines.extend(instance_rows)
     return lines
 
 
@@ -94,7 +112,7 @@ def render_summary(manifest: dict) -> str:
     summary = manifest.get("summary") or {}
     status = summary.get("status") or "UNKNOWN"
     lines = [
-        f"# Engine release validation: {status}",
+        f"# Runner release validation: {status}",
         "",
         f"- trusted: **{summary.get('trusted')}**",
         f"- tests run: {summary.get('tests_run', 0)}, "
@@ -129,7 +147,7 @@ def render_summary(manifest: dict) -> str:
 def render_no_verdict(artifacts_dir) -> str:
     """Summary for a run that never produced a manifest."""
     return (
-        "# Engine release validation: NO VERDICT\n\n"
+        "# Runner release validation: NO VERDICT\n\n"
         f"No run-manifest.json under `{artifacts_dir}`. The run failed "
         "before the release reporter could write a verdict; inspect the "
         "job log and the uploaded diagnostics."

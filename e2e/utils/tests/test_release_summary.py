@@ -69,7 +69,10 @@ def test_summary_renders_status_provenance_and_catalog(tmp_path):
 
     text = render_summary(manifest)
 
-    assert "# Engine release validation: PASS" in text
+    assert "# Runner release validation: PASS" in text
+    assert "### Instances" in text
+    assert "Image digest" in text
+    assert "sha256:ddd" in text
     assert "`gpustack_git_sha`" in text
     assert "sha256:bbb" in text
     assert "custom-runner-source" in text
