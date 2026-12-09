@@ -67,6 +67,13 @@ PD_MODE_BY_BACKEND_PLATFORM = {
 # dual-card environment instead of requiring a third card.
 PD_GPU_MEMORY_UTILIZATION = 0.2
 
+# Each engine spells that card fraction differently; a vLLM flag handed to
+# sglang serve is rejected as an unrecognized argument.
+PD_MEMORY_UTILIZATION_FLAG_BY_BACKEND = {
+    "vLLM": "--gpu-memory-utilization",
+    "SGLang": "--mem-fraction-static",
+}
+
 
 def _wait_group_ready(
     gpustack_client: GPUStackClient,
@@ -191,7 +198,8 @@ def _deploy_pd_model(
             backend_version=backend_version,
             replicas=1,
             backend_parameters=[
-                f"--gpu-memory-utilization={PD_GPU_MEMORY_UTILIZATION}"
+                f"{PD_MEMORY_UTILIZATION_FLAG_BY_BACKEND[backend]}"
+                f"={PD_GPU_MEMORY_UTILIZATION}"
             ],
             roles=[
                 {"name": "prefill", "replicas": 1},
