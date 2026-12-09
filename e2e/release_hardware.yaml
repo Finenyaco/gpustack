@@ -15,11 +15,11 @@ routes:
       accelerator: cuda
       accelerator_variant: ""
       platform: linux/amd64
-    runner_label: gpu-cuda-t4
+    runner_label: gpu-cuda-4090
     gpu_type: nvidia
     docker_runtime: nvidia
-    gpu_model: Tesla T4
-    compute_capability: "7.5"
+    gpu_model: NVIDIA GeForce RTX 4090
+    compute_capability: "8.9"
     cache_dir: /data/gpustack-e2e/cache
     data_dir: /data/gpustack-e2e/data
     min_free_gb: 50
