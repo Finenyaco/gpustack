@@ -123,6 +123,7 @@ e2e/config-*.yaml
 e2e/tests/enterprise/
 e2e/tests/regression/
 e2e-ui/
+e2e-artifacts/
 test-reports/
 allure-results/
 
