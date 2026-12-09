@@ -1,6 +1,8 @@
 """Unit tests for server-side runner catalog injection."""
 
 import json
+import re
+import urllib.request
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +15,7 @@ def _client(server_entries):
     client = Mock()
     content = json.dumps(server_entries)
     client.get_ota_source.return_value = {
-        "custom": {"source_type": "file", "content": content}
+        "custom": {"source_type": "url", "content": content}
     }
     return client
 
@@ -34,9 +36,18 @@ def _entries():
     ]
 
 
-def test_injection_puts_the_candidate_and_waits_for_the_hash():
+def test_injection_puts_the_candidate_url_and_waits_for_the_hash():
     entries = _entries()
     client = _client(entries)
+    fetched = []
+
+    def put_and_fetch(kind, body):
+        # The server fetches the URL at PUT time; do the same to prove
+        # the loopback document is the candidate text.
+        with urllib.request.urlopen(body["custom"]["url"]) as response:
+            fetched.append(response.read().decode("utf-8"))
+
+    client.put_ota_source.side_effect = put_and_fetch
 
     evidence = inject_runner_catalog(
         client, json.dumps(entries), catalog_sha256(entries), timeout=5
@@ -45,8 +56,13 @@ def test_injection_puts_the_candidate_and_waits_for_the_hash():
     call = client.put_ota_source.call_args
     assert call.args[0] == RUNNER_KIND
     sent = call.args[1]
-    assert sent["custom"]["source_type"] == "file"
-    assert json.loads(sent["custom"]["content"]) == entries
+    assert sent["custom"]["source_type"] == "url"
+    assert re.fullmatch(
+        r"http://127\.0\.0\.1:\d+/candidate-runners\.json", sent["custom"]["url"]
+    )
+    # The PUT body carries the URL only; the document travels over it.
+    assert "content" not in sent["custom"]
+    assert json.loads(fetched[0]) == entries
     assert sent["official"]["auto_update_hours"] == 0
     assert evidence["delivery"] == "custom-runner-source"
     assert evidence["server_sha256"] == evidence["expected_sha256"]

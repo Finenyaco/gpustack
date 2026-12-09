@@ -6,10 +6,19 @@ custom ``built-in-backend`` source and waits until the stored document's
 canonical hash equals the candidate's. Only then may models deploy —
 otherwise the run would silently select runners from the built-in
 catalog and produce a PASS that proves nothing about the candidate.
+
+The source API accepts a custom runner source only as a URL
+(``allowed_types=(SourceTypeEnum.URL,)`` on ``BUILTIN_BACKEND_SPEC``)
+and fetches it once at PUT time, so the candidate text is served from a
+loopback HTTP server for the duration of the write: the release server
+container runs with ``--network host`` and shares that loopback.
 """
 
+import http.server
 import json
+import threading
 import time
+from typing import Callable, Tuple
 
 from e2e.utils.catalog_plan import (
     RUNNER_KIND,
@@ -22,9 +31,62 @@ from e2e.utils.catalog_plan import (
 INJECTION_TIMEOUT = 180
 INJECTION_INTERVAL = 3
 
+# The path the loopback server publishes the candidate document under.
+CANDIDATE_PATH = "candidate-runners.json"
+
 
 class CatalogInjectionError(RuntimeError):
     """The candidate catalog could not be made effective on the server."""
+
+
+class _CandidateHandler(http.server.BaseHTTPRequestHandler):
+    """Serves exactly the candidate document and nothing else."""
+
+    candidate_text = ""
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].lstrip("/")
+        if path != CANDIDATE_PATH:
+            self.send_error(http.HTTPStatus.NOT_FOUND)
+            return
+        body = self.candidate_text.encode("utf-8")
+        self.send_response(http.HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        # The document is fetched once per PUT; request logging is noise.
+        pass
+
+
+def _serve_candidate(content: str) -> Tuple[str, Callable[[], None]]:
+    """Publish the candidate text on an ephemeral loopback port.
+
+    Args:
+        content: Candidate catalog JSON text.
+
+    Returns:
+        The URL serving the document, and a callable that stops the
+        server. The release server shares the host network namespace,
+        so its loopback is this one.
+    """
+
+    class BoundHandler(_CandidateHandler):
+        candidate_text = content
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BoundHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/{CANDIDATE_PATH}"
+
+    def stop():
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+    return url, stop
 
 
 def inject_runner_catalog(
@@ -50,46 +112,50 @@ def inject_runner_catalog(
         CatalogInjectionError: The document never matched (or the write
             failed); the caller must stop before model deployment.
     """
-    body = {
-        "remote_enabled": True,
-        "custom": {"source_type": "file", "content": content},
-        "official": {"auto_update_hours": 0},
-    }
+    url, stop_serving = _serve_candidate(content)
     try:
-        client.put_ota_source(RUNNER_KIND, body)
-    except Exception as exc:
-        raise CatalogInjectionError(f"PUT {RUNNER_KIND} failed: {exc}") from exc
-
-    deadline = time.monotonic() + timeout
-    last = None
-    while True:
-        try:
-            config = client.get_ota_source(RUNNER_KIND)
-        except Exception as exc:
-            raise CatalogInjectionError(f"GET {RUNNER_KIND} failed: {exc}") from exc
-        custom = (config or {}).get("custom") or {}
-        server_content = custom.get("content") or ""
-        last = {
-            "delivery": "custom-runner-source",
-            "expected_sha256": expected_sha256,
-            "server_sha256": "",
-            "entry_count": 0,
+        body = {
+            "remote_enabled": True,
+            "custom": {"source_type": "url", "url": url},
+            "official": {"auto_update_hours": 0},
         }
-        if server_content:
+        try:
+            client.put_ota_source(RUNNER_KIND, body)
+        except Exception as exc:
+            raise CatalogInjectionError(f"PUT {RUNNER_KIND} failed: {exc}") from exc
+
+        deadline = time.monotonic() + timeout
+        last = None
+        while True:
             try:
-                entries = json.loads(server_content)
-            except json.JSONDecodeError:
-                entries = None
-            if isinstance(entries, list):
-                actual = catalog_sha256(entries)
-                last["server_sha256"] = actual
-                last["entry_count"] = len(entries)
-                if actual == expected_sha256:
-                    return last
-        if time.monotonic() >= deadline:
-            raise CatalogInjectionError(
-                f"Server runner catalog did not reach the candidate hash "
-                f"within {timeout}s: expected {expected_sha256}, "
-                f"last seen {last}"
-            )
-        time.sleep(min(interval, max(deadline - time.monotonic(), 0.001)))
+                config = client.get_ota_source(RUNNER_KIND)
+            except Exception as exc:
+                raise CatalogInjectionError(f"GET {RUNNER_KIND} failed: {exc}") from exc
+            custom = (config or {}).get("custom") or {}
+            server_content = custom.get("content") or ""
+            last = {
+                "delivery": "custom-runner-source",
+                "expected_sha256": expected_sha256,
+                "server_sha256": "",
+                "entry_count": 0,
+            }
+            if server_content:
+                try:
+                    entries = json.loads(server_content)
+                except json.JSONDecodeError:
+                    entries = None
+                if isinstance(entries, list):
+                    actual = catalog_sha256(entries)
+                    last["server_sha256"] = actual
+                    last["entry_count"] = len(entries)
+                    if actual == expected_sha256:
+                        return last
+            if time.monotonic() >= deadline:
+                raise CatalogInjectionError(
+                    f"Server runner catalog did not reach the candidate hash "
+                    f"within {timeout}s: expected {expected_sha256}, "
+                    f"last seen {last}"
+                )
+            time.sleep(min(interval, max(deadline - time.monotonic(), 0.001)))
+    finally:
+        stop_serving()
