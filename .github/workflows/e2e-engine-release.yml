@@ -67,11 +67,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Keep uv off interpreters inherited from the machine (self-hosted
-      # runners can carry an unreadable system conda prefix) and out of the
-      # per-job temp cache dir setup-uv picks by default.
+      # Keep uv off interpreters inherited from the machine; self-hosted
+      # runners can carry an unreadable system conda prefix.
       UV_PYTHON_PREFERENCE: only-managed
-      UV_CACHE_DIR: ${{ runner.tool_cache }}/uv-cache
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       verifiable: ${{ steps.plan.outputs.verifiable }}
@@ -80,6 +78,10 @@ jobs:
         with:
           ref: ${{ env.CHECKOUT_REF }}
       - uses: astral-sh/setup-uv@v5
+        with:
+          # The default cache dir lives under RUNNER_TEMP and is wiped
+          # between jobs; tool_cache persists across runs.
+          cache-local-path: ${{ runner.tool_cache }}/uv-cache
       - name: Export the baseline catalog
         run: |
           uv sync --locked
@@ -143,15 +145,17 @@ jobs:
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.run_key }}
       # The runner service inherits a conda prefix owned by another user
       # that the CI account cannot read; only-managed keeps uv on
-      # interpreters it downloads itself, and tool_cache keeps the package
-      # cache across jobs.
+      # interpreters it downloads itself.
       UV_PYTHON_PREFERENCE: only-managed
-      UV_CACHE_DIR: ${{ runner.tool_cache }}/uv-cache
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
       - uses: astral-sh/setup-uv@v5
+        with:
+          # The default cache dir lives under RUNNER_TEMP and is wiped
+          # between jobs; tool_cache persists across runs.
+          cache-local-path: ${{ runner.tool_cache }}/uv-cache
       - uses: actions/download-artifact@v4
         with:
           name: release-plan
