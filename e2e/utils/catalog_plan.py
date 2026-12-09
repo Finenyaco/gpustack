@@ -19,6 +19,7 @@ from typing import Dict, List, Optional
 
 from e2e.utils.release_matrix import build_selection_plan, load_release_matrix
 from e2e.utils.targets import EngineTarget
+from gpustack.schemas.runner_source import normalize_runner_json
 
 # The OTA source kind that carries runner overrides.
 RUNNER_KIND = "built-in-backend"
@@ -69,10 +70,8 @@ def catalog_sha256(entries: List[dict]) -> str:
 
 def load_catalog_entries(path) -> List[dict]:
     """Read a runner catalog JSON file."""
-    entries = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(entries, list):
-        raise PlanError(f"{path} is not a runner catalog list")
-    return entries
+    text = Path(path).read_text(encoding="utf-8")
+    return _entries_from_document(text, str(path))
 
 
 def packaged_catalog() -> List[dict]:
@@ -84,7 +83,25 @@ def packaged_catalog() -> List[dict]:
         .joinpath(RUNNER_CATALOG_FILENAME)
         .read_text(encoding="utf-8")
     )
-    return json.loads(text)
+    return _entries_from_document(text, RUNNER_CATALOG_FILENAME)
+
+
+def _entries_from_document(text: str, origin: str) -> List[dict]:
+    """Parse catalog text through the server's own normalization.
+
+    The server stores every custom runner source normalized (optional
+    fields filled with their defaults), so a document hashed as-written
+    never matches what the server serves back. Running every catalog
+    e2e touches — packaged, candidate file, server content — through
+    the same normalization keeps one canonical SHA meaning the same
+    entries everywhere. Strict mode makes schema drift a loud parse
+    failure instead of a silently dropped field.
+    """
+    try:
+        normalized = normalize_runner_json(text, strict=True)
+    except ValueError as exc:
+        raise PlanError(f"{origin} is not a readable runner catalog: {exc}") from exc
+    return json.loads(normalized)
 
 
 def installed_runner_package_version() -> str:
