@@ -412,9 +412,17 @@ cases:
       - {match: {accelerator: rocm}, status: supported}
       - {match: {accelerator: cann}, status: supported}
 
-  - id: vllm-tool-parallel
+  - id: vllm-tool-parallel-auto
     engine: vllm
-    nodeid: tests/model/test_tool_call.py::TestVLLMToolCall::test_parallel_tool_calls
+    nodeid: tests/model/test_tool_call.py::TestVLLMToolCall::test_parallel_tool_calls_auto
+    rules:
+      - {match: {accelerator: cuda}, status: supported}
+      - {match: {accelerator: rocm}, status: supported}
+      - {match: {accelerator: cann}, status: supported}
+
+  - id: vllm-tool-parallel-required
+    engine: vllm
+    nodeid: tests/model/test_tool_call.py::TestVLLMToolCall::test_parallel_tool_calls_required
     rules:
       - {match: {accelerator: cuda}, status: supported}
       - {match: {accelerator: rocm}, status: supported}
