@@ -74,6 +74,12 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       verifiable: ${{ steps.plan.outputs.verifiable }}
     steps:
+      - name: Drop the inherited conda environment
+        run: |
+          # The runner service can export a conda prefix the CI user cannot
+          # read; uv inspects $CONDA_PREFIX unconditionally and aborts
+          # before reaching the project. An empty value reads as unset.
+          echo "CONDA_PREFIX=" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
@@ -148,6 +154,12 @@ jobs:
       # interpreters it downloads itself.
       UV_PYTHON_PREFERENCE: only-managed
     steps:
+      - name: Drop the inherited conda environment
+        run: |
+          # The runner service exports a conda prefix the CI user cannot
+          # read; uv inspects $CONDA_PREFIX unconditionally and aborts
+          # before reaching the project. An empty value reads as unset.
+          echo "CONDA_PREFIX=" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.CHECKOUT_REF }}
