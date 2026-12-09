@@ -124,6 +124,46 @@ def wait_for_model_ready(
     )
 
 
+# ready_replicas flips before the serving path catches up (route target
+# ACTIVE, gateway ingress, instance port reachable), so the first
+# inference request can land inside that propagation window and be
+# refused with a 503. Gate on the serving path itself, not only the
+# deployment state.
+SERVABLE_PROBE_TIMEOUT = 120
+SERVABLE_PROBE_INTERVAL = 3
+
+
+def wait_for_model_servable(
+    client: GPUStackClient,
+    model_name: str,
+    timeout: int = SERVABLE_PROBE_TIMEOUT,
+) -> None:
+    """Wait until a ready model is actually servable.
+
+    A one-token chat through the same entry URL the tests use is the
+    cheapest probe that crosses the whole serving path (gateway, server
+    proxy, engine); retrying it absorbs the propagation window after
+    readiness. A 503 here means "not servable yet", not a probe defect.
+    Chat-capable (llm) models only: embedding and reranker models do
+    not serve chat completions.
+    """
+
+    def probe() -> bool:
+        response = client.chat_completion(
+            model=model_name,
+            messages=[{"role": "user", "content": "ping"}],
+            max_tokens=1,
+        )
+        return bool(response.get("choices"))
+
+    wait_for_condition(
+        probe,
+        timeout=timeout,
+        interval=SERVABLE_PROBE_INTERVAL,
+        description=f"model {model_name} servable through the gateway",
+    )
+
+
 def wait_for_model_instance_ready(
     client: GPUStackClient,
     instance_id: int,

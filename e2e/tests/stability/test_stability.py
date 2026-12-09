@@ -29,6 +29,7 @@ from e2e.utils.client import GPUStackClient, GPUStackClientError
 from e2e.utils.config import E2EConfig
 from e2e.utils.docker import DockerError, DockerManager, SHARED_SERVER_ROLE
 from e2e.utils.models import ModelHelper, model_name
+from e2e.utils.openai_verify import verify_multi_turn_memory
 from e2e.utils.verify import verify_model_inference, verify_model_streaming
 from e2e.utils.wait import (
     wait_for_model_ready,
@@ -197,19 +198,10 @@ class TestModelStability:
             _attach_json(response, "Single-turn response")
 
         with allure.step("Multi-turn conversation keeps the message history"):
-            messages = [{"role": "user", "content": "My favorite number is 42."}]
-            first = gpustack_client.chat_completion(
-                model=model, messages=messages, max_tokens=50
-            )
-            assert first["choices"][0]["message"]["content"], "Empty first answer"
-            messages.append(first["choices"][0]["message"])
-            messages.append({"role": "user", "content": "Repeat my favorite number."})
-            second = gpustack_client.chat_completion(
-                model=model, messages=messages, max_tokens=50
-            )
-            assert second["choices"][0]["message"]["content"], "Empty second answer"
-            _attach_json(messages, "Multi-turn message chain")
-            _attach_json(second, "Multi-turn response")
+            # The strict helper asserts the second turn actually recalls
+            # the planted fact, so a stack that drops or scrambles history
+            # cannot pass with a merely non-empty answer.
+            verify_multi_turn_memory(gpustack_client, model, fact="42")
 
         with allure.step("Streaming chat completion delivers SSE chunks"):
             verify_model_streaming(gpustack_client, model)

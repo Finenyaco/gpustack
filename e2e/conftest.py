@@ -1,13 +1,17 @@
 """E2E test pytest configuration and fixtures."""
 
+import json
 import logging
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Generator, Optional
 
 import allure
 import pytest
+from allure_commons.types import LabelType
+from allure_pytest.helper import ALLURE_LABEL_MARK
 
 # Add project root to Python path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -50,8 +54,10 @@ from e2e.utils.release_report import (  # noqa: E402
 )
 from e2e.utils.allure_release import write_release_summary  # noqa: E402
 from e2e.utils.evidence import ReleaseValidator, wait_for_hardware  # noqa: E402
+from e2e.utils.junit_reconcile import junit_path_of, reconcile_junit  # noqa: E402
 from e2e.utils.wait import (  # noqa: E402
     wait_for_any_worker_ready,
+    wait_for_model_servable,
     wait_for_server_healthy,
 )
 
@@ -153,9 +159,33 @@ def pytest_addoption(parser):
         "--release-validation",
         action="store_true",
         default=False,
-        help="Require an isolated, fully verified engine release target",
+        help="Require an isolated, fully verified runner release target",
     )
     parser.addoption("--run-id", default=None, help="Unique release run identifier")
+    parser.addoption(
+        "--run-url",
+        default=None,
+        help="Workflow run URL recorded in the release manifest "
+        "(default: E2E_RUN_URL, then the GitHub run variables)",
+    )
+    parser.addoption(
+        "--triggered-by",
+        default=None,
+        help="Trigger recorded in the release manifest, e.g. workflow_dispatch "
+        "(default: E2E_TRIGGERED_BY, then GITHUB_EVENT_NAME)",
+    )
+    parser.addoption(
+        "--runner-catalog-file",
+        default=None,
+        help="Candidate runner catalog JSON to inject as the server's custom "
+        "built-in-backend source (release mode only)",
+    )
+    parser.addoption(
+        "--runner-catalog-sha256",
+        default=None,
+        help="Canonical SHA256 the injected runner catalog must reach "
+        "(default: hash of --runner-catalog-file)",
+    )
     for name, help_text in (
         ("engine", "Engine name: vllm, sglang or mindie"),
         ("engine-version", "Engine service version"),
@@ -252,14 +282,45 @@ def pytest_addoption(parser):
         default=None,
         type=float,
         metavar="FRACTION",
-        help="Engine soak: peak requests in flight the load must reach, as "
-        "a fraction of the concurrency (default: "
+        help="Engine soak: peak requests in flight the load must reach, as a "
+        "fraction of the concurrency (default: "
         "soak.coverage.inflight_ratio; 0 turns the target off)",
+    )
+    parser.addoption(
+        "--dense-concurrency",
+        action="store",
+        default=16,
+        type=int,
+        metavar="N",
+        help="Dense concurrent load gate: requests kept in flight "
+        "(default: 16; the full regression pass uses 32)",
     )
 
 
+def _ensure_release_junit(config) -> None:
+    """Default the JUnit report into the release artifacts directory.
+
+    The JUnit plugin reads --junitxml during pytest_configure and creates
+    its logger right there, so the default has to exist before that hook
+    runs; setting the option at collection time would produce no report.
+    An explicit --junitxml always keeps its own path. The attribute is
+    absent when the JUnit plugin is disabled outright, in which case
+    there is nothing to default.
+    """
+    if not hasattr(config.option, "xmlpath"):
+        return
+    if config.option.xmlpath:
+        return
+    e2e_config = _effective_e2e_config(config)
+    if not e2e_config.release_validation:
+        return
+    config.option.xmlpath = str(Path(e2e_config.test.artifacts_dir) / "junit.xml")
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     """pytest configuration hook."""
+    _ensure_release_junit(config)
     # Register custom markers
     config.addinivalue_line("markers", "nvidia: NVIDIA GPU tests")
     config.addinivalue_line("markers", "amd: AMD GPU tests")
@@ -294,7 +355,20 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "k8s_worker: Kubernetes worker tests")
     config.addinivalue_line("markers", "smoke: Smoke tests")
     config.addinivalue_line(
-        "markers", "engine_release: Tests eligible for engine release validation"
+        "markers", "runner_release: Tests eligible for runner release validation"
+    )
+    config.addinivalue_line(
+        "markers",
+        "dense: Dense core matrix shared by the vLLM and SGLang backends",
+    )
+    config.addinivalue_line(
+        "markers", "openai_api: Strict OpenAI-compatible API contract tests"
+    )
+    config.addinivalue_line(
+        "markers", "inference_correctness: Inference correctness verdict tests"
+    )
+    config.addinivalue_line(
+        "markers", "concurrency: Concurrent and sustained load tests"
     )
     config.addinivalue_line("markers", "regression: Regression tests")
     config.addinivalue_line("markers", "slow: Slow tests")
@@ -385,13 +459,35 @@ def _deselect_soak(config, items) -> None:
         items[:] = selected
 
 
+def _repo_git_sha() -> str:
+    """Git commit of the checkout the run executes, empty when unavailable.
+
+    The working directory is pinned from this file's location so a pytest
+    started elsewhere still resolves the repository's HEAD.
+    """
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def _configure_release_selection(config, items) -> None:
     e2e_config = _effective_e2e_config(config)
     if not e2e_config.release_validation:
         return
     target = prepare_release_run(e2e_config)
     release_items = [
-        item for item in items if item.get_closest_marker("engine_release")
+        item for item in items if item.get_closest_marker("runner_release")
     ]
     try:
         matrix = load_release_matrix()
@@ -406,7 +502,7 @@ def _configure_release_selection(config, items) -> None:
     kept, deselected = [], []
     for item in items:
         if (
-            item.get_closest_marker("engine_release")
+            item.get_closest_marker("runner_release")
             and base_nodeid(item.nodeid) in selected
         ):
             kept.append(item)
@@ -419,7 +515,15 @@ def _configure_release_selection(config, items) -> None:
         target=target,
         selection=plan,
         artifacts_dir=e2e_config.test.artifacts_dir,
+        provenance={
+            "run_id": e2e_config.run_id,
+            "run_url": e2e_config.run_url,
+            "triggered_by": e2e_config.triggered_by,
+            "gpustack_git_sha": _repo_git_sha(),
+            "selection_expression": config.getoption("-m") or "",
+        },
     )
+    config._release_reporter.set_selection_evidence([item.nodeid for item in kept])
 
 
 @pytest.hookimpl(trylast=True)
@@ -429,11 +533,19 @@ def pytest_collection_modifyitems(config, items):
 
     for item in items:
         item.add_marker(allure.epic(ALLURE_EPIC))
-        for part in item.path.parts:
-            feature = DIR_TO_ALLURE_FEATURE.get(part)
-            if feature:
-                item.add_marker(allure.feature(feature))
-                break
+        # The directory mapping is a fallback: a test that already declares
+        # an explicit feature keeps it alone, so one story never appears
+        # under two features in the Behaviors report.
+        has_feature = any(
+            m.kwargs.get("label_type") == LabelType.FEATURE
+            for m in item.iter_markers(ALLURE_LABEL_MARK)
+        )
+        if not has_feature:
+            for part in item.path.parts:
+                feature = DIR_TO_ALLURE_FEATURE.get(part)
+                if feature:
+                    item.add_marker(allure.feature(feature))
+                    break
 
     _configure_release_selection(config, items)
 
@@ -560,6 +672,14 @@ def _apply_target_overrides(config: E2EConfig, getoption) -> None:
         config.release_validation = True
     if getoption("--run-id"):
         config.run_id = getoption("--run-id")
+    if getoption("--run-url"):
+        config.run_url = getoption("--run-url")
+    if getoption("--triggered-by"):
+        config.triggered_by = getoption("--triggered-by")
+    if getoption("--runner-catalog-file"):
+        config.runner_catalog_file = getoption("--runner-catalog-file")
+    if getoption("--runner-catalog-sha256"):
+        config.runner_catalog_sha256 = getoption("--runner-catalog-sha256")
     for attribute in (
         "engine",
         "engine_version",
@@ -948,6 +1068,44 @@ def release_hardware_preflight(request, e2e_config: E2EConfig) -> None:
     pytest.exit(result["reason"], returncode=1)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def release_catalog_preflight(request, e2e_config: E2EConfig) -> None:
+    """Inject the candidate runner catalog before any model deployment.
+
+    The server must resolve runners from the candidate catalog, not the
+    packaged one, or a PASS proves nothing about the candidate. The
+    stored document is polled until its canonical hash equals the
+    expected value; anything else stops the run as INCONCLUSIVE before
+    a single model deploys.
+    """
+    if not e2e_config.release_validation or not e2e_config.runner_catalog_file:
+        return
+    from e2e.utils.catalog_plan import catalog_sha256
+    from e2e.utils.runner_catalog import (
+        CatalogInjectionError,
+        inject_runner_catalog,
+    )
+
+    reporter = request.config._release_reporter
+    reporter.require_catalog()
+    client = request.getfixturevalue("gpustack_client")
+    content = Path(e2e_config.runner_catalog_file).read_text(encoding="utf-8")
+    expected = e2e_config.runner_catalog_sha256 or catalog_sha256(json.loads(content))
+    try:
+        evidence = inject_runner_catalog(client, content, expected)
+    except (CatalogInjectionError, OSError, ValueError) as exc:
+        reporter.stop(ReleaseStatus.INCONCLUSIVE, f"Runner catalog injection: {exc}")
+        pytest.exit(f"Runner catalog injection: {exc}", returncode=1)
+    from e2e.utils.catalog_plan import installed_runner_package_version
+
+    reporter.set_catalog_evidence(
+        {
+            **evidence,
+            "package_version": installed_runner_package_version(),
+        }
+    )
+
+
 @pytest.fixture(scope="session")
 def release_validator(
     request,
@@ -966,6 +1124,8 @@ def release_validator(
         runner=request.config._release_runner,
         artifacts_dir=e2e_config.test.artifacts_dir,
         reporter=request.config._release_reporter,
+        server_container=docker_manager._get_container_name(SHARED_SERVER_ROLE),
+        server_image=e2e_config.docker_image(),
     )
     request.config._release_validator = validator
     return validator
@@ -1014,6 +1174,7 @@ def shared_vllm_model(
         wait=True,
         timeout=e2e_config.models.deploy_timeout,
     )
+    wait_for_model_servable(gpustack_client, model["name"])
     logger.info(f"Shared vLLM model ready: {model['name']} (id={model['id']})")
 
     yield model
@@ -1024,6 +1185,68 @@ def shared_vllm_model(
             logger.info("Cleaned up shared vLLM model")
         except Exception as e:
             logger.warning(f"Failed to cleanup shared vLLM model: {e}")
+
+
+def _dense_engine_model(
+    gpustack_client: GPUStackClient,
+    model_helper: ModelHelper,
+    e2e_config: E2EConfig,
+    backend: str,
+    suffix: str,
+) -> Generator[dict, None, None]:
+    """Deploy the default dense model with one engine for the Dense matrix.
+
+    The vLLM and SGLang arms are separate session fixtures built on this
+    helper so a run selected with one engine's marker (e.g. -m "dense and
+    vllm") instantiates exactly one deployment and never pulls in the
+    other engine's model.
+    """
+    logger.info(f"Deploying dense {backend} model for session...")
+    model, created = model_helper.get_or_deploy_model(
+        repo_id=e2e_config.models.default_model,
+        source=e2e_config.models.source,
+        name=model_name(e2e_config, f"e2e-dense-{suffix}"),
+        backend=backend,
+        backend_version=resolve_backend_version(e2e_config, backend),
+        replicas=1,
+        wait=True,
+        timeout=e2e_config.models.deploy_timeout,
+    )
+    wait_for_model_servable(gpustack_client, model["name"])
+    logger.info(f"Dense {backend} model ready: {model['name']} (id={model['id']})")
+
+    yield model
+
+    if created and e2e_config.test.cleanup:
+        try:
+            gpustack_client.delete_model(model["id"])
+            logger.info(f"Cleaned up dense {backend} model")
+        except Exception as e:
+            logger.warning(f"Failed to cleanup dense {backend} model: {e}")
+
+
+@pytest.fixture(scope="session")
+def dense_vllm_model(
+    gpustack_client: GPUStackClient,
+    model_helper: ModelHelper,
+    e2e_config: E2EConfig,
+) -> Generator[dict, None, None]:
+    """Session-scoped dense vLLM deployment of the Dense core matrix."""
+    yield from _dense_engine_model(
+        gpustack_client, model_helper, e2e_config, "vLLM", "vllm"
+    )
+
+
+@pytest.fixture(scope="session")
+def dense_sglang_model(
+    gpustack_client: GPUStackClient,
+    model_helper: ModelHelper,
+    e2e_config: E2EConfig,
+) -> Generator[dict, None, None]:
+    """Session-scoped dense SGLang deployment of the Dense core matrix."""
+    yield from _dense_engine_model(
+        gpustack_client, model_helper, e2e_config, "SGLang", "sglang"
+    )
 
 
 @pytest.fixture(scope="function")
@@ -1155,11 +1378,35 @@ def pytest_runtest_makereport(item, call):
     reporter.record_test(item.nodeid, rep.when, test_outcome, reason)
 
 
+def _reconcile_release_junit(config, reporter: ReleaseReporter) -> None:
+    """Fold the JUnit report into the trust decision and the artifacts."""
+    xmlpath = junit_path_of(config)
+    if xmlpath is None:
+        return
+    selected = list(reporter.provenance.get("selected_nodeids") or [])
+    problem = reconcile_junit(xmlpath, selected, reporter.tests)
+    if problem:
+        reporter.record_reconciliation(problem)
+    reporter.set_junit_evidence(str(xmlpath), problem)
+    source = Path(xmlpath)
+    if source.exists():
+        artifacts = Path(reporter.artifacts_dir).resolve()
+        if source.resolve().parent != artifacts:
+            shutil.copy2(source, artifacts / "junit.xml")
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
-    """Write the final release manifest and its Allure summary."""
+    """Write the final release manifest and its Allure summary.
+
+    trylast keeps this after the JUnit plugin has flushed its report, so
+    the reconciliation reads the finished file; a release run then always
+    carries a junit.xml inside its artifacts directory.
+    """
     reporter = getattr(session.config, "_release_reporter", None)
     if reporter is None:
         return
+    _reconcile_release_junit(session.config, reporter)
     summary = reporter.finish(exit_code=int(exitstatus))
     session.exitstatus = summary["exit_code"]
     logger.info(

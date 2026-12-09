@@ -217,12 +217,55 @@ def _assert_no_tool_call(response: dict) -> None:
     assert message.get("content") or message.get("reasoning_content")
 
 
+PARALLEL_WEATHER_PROMPT = (
+    "Call get_current_weather twice in parallel: once with location "
+    "'Beijing, CN' and unit 'celsius', and once with location 'Boston, MA' "
+    "and unit 'fahrenheit'."
+)
+
+
+def _parallel_weather_calls(
+    gpustack_client: GPUStackClient,
+    model_name: str,
+    tool_choice,
+) -> List[dict]:
+    """Issue the parallel weather request and return the parsed tool calls."""
+    response = _chat_completion(
+        gpustack_client,
+        model_name,
+        messages=[{"role": "user", "content": PARALLEL_WEATHER_PROMPT}],
+        tools=[WEATHER_TOOL],
+        tool_choice=tool_choice,
+    )
+    choice = response["choices"][0]
+    assert choice.get("finish_reason") == "tool_calls"
+    return choice["message"].get("tool_calls") or []
+
+
+def _assert_parallel_weather_calls(calls: List[dict]) -> None:
+    """Both requested calls are present with distinct IDs and exact arguments."""
+    assert len(calls) == 2, f"Expected two tool calls, got {len(calls)}"
+    assert len({call.get("id") for call in calls}) == 2
+    arguments = [_assert_tool_call(call, "get_current_weather") for call in calls]
+    assert {argument.get("location") for argument in arguments} == {
+        "Beijing, CN",
+        "Boston, MA",
+    }
+    units_by_location = {
+        argument.get("location"): argument.get("unit") for argument in arguments
+    }
+    assert units_by_location == {
+        "Beijing, CN": "celsius",
+        "Boston, MA": "fahrenheit",
+    }
+
+
 @allure.feature("Model Deployment")
 @allure.story("Tool Calling with vLLM")
 @pytest.mark.model
 @pytest.mark.vllm
 @pytest.mark.runner
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestVLLMToolCall:
     @pytest.fixture(scope="class")
     @classmethod
@@ -354,51 +397,58 @@ class TestVLLMToolCall:
             {"location": "Paris, FR", "unit": "celsius"},
         )
 
-    @allure.title("Return independent parallel tool calls")
+    @allure.title("Return independent parallel tool calls in auto mode")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.regression
-    def test_parallel_tool_calls(
+    def test_parallel_tool_calls_auto(
+        self,
+        gpustack_client: GPUStackClient,
+        tool_call_model,
+    ):
+        """Verify the model issues both requested calls on its own initiative.
+
+        Auto mode leaves the number of calls to the model, which reliably
+        produces both. Required mode is covered by a separate case because
+        vLLM's required grammar truncates parallel calls (issue #60769).
+        """
+        calls = _parallel_weather_calls(
+            gpustack_client, tool_call_model["name"], tool_choice="auto"
+        )
+        _assert_parallel_weather_calls(calls)
+
+    @allure.title("Return independent parallel tool calls in required mode")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @allure.issue(
+        "https://github.com/vllm-project/vllm/issues/60769",
+        "vLLM required-mode grammar truncates parallel calls",
+    )
+    @pytest.mark.regression
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "vLLM's Hermes required grammar rejects the newline between "
+            "parallel calls, so generation stops after the first call and "
+            "only one of the two requested calls is returned "
+            "(https://github.com/vllm-project/vllm/issues/60769)"
+        ),
+    )
+    def test_parallel_tool_calls_required(
         self,
         gpustack_client: GPUStackClient,
         tool_call_model,
     ):
         """Verify that required mode returns every requested tool call.
+
         https://github.com/vllm-project/vllm/issues/60769
         vLLM's Hermes required grammar rejects the newline between parallel
-        calls, so generation stops after the first call. Auto mode returns both.
+        calls, so generation stops after the first call. Auto mode returns
+        both. strict=True turns the fixed behavior into XPASS so removing
+        this marker once the upstream fix lands is not missed.
         """
-        response = _chat_completion(
-            gpustack_client,
-            tool_call_model["name"],
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "Call get_current_weather twice in parallel: once with "
-                        "location 'Beijing, CN' and unit 'celsius', and once with "
-                        "location 'Boston, MA' and unit 'fahrenheit'."
-                    ),
-                }
-            ],
-            tools=[WEATHER_TOOL],
-            tool_choice="required",
+        calls = _parallel_weather_calls(
+            gpustack_client, tool_call_model["name"], tool_choice="required"
         )
-        calls = response["choices"][0]["message"].get("tool_calls") or []
-        assert response["choices"][0].get("finish_reason") == "tool_calls"
-        assert len(calls) == 2, f"Expected two tool calls, got {len(calls)}"
-        assert len({call.get("id") for call in calls}) == 2
-        arguments = [_assert_tool_call(call, "get_current_weather") for call in calls]
-        assert {argument.get("location") for argument in arguments} == {
-            "Beijing, CN",
-            "Boston, MA",
-        }
-        units_by_location = {
-            argument.get("location"): argument.get("unit") for argument in arguments
-        }
-        assert units_by_location == {
-            "Beijing, CN": "celsius",
-            "Boston, MA": "fahrenheit",
-        }
+        _assert_parallel_weather_calls(calls)
 
     @allure.title("Preserve complex structured tool arguments")
     @allure.severity(allure.severity_level.CRITICAL)

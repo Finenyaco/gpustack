@@ -1,4 +1,4 @@
-"""Unit tests for complete engine-release target resolution."""
+"""Unit tests for complete runner-release target resolution."""
 
 import pytest
 

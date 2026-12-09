@@ -263,7 +263,7 @@ def _deploy_image_model(
 @pytest.mark.multimodal
 @pytest.mark.vllm
 @pytest.mark.runner
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestMultimodalVLLM:
     """Multimodal model tests with the vLLM backend."""
 
@@ -336,7 +336,7 @@ class TestMultimodalVLLM:
 @pytest.mark.multimodal
 @pytest.mark.sglang
 @pytest.mark.runner
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestMultimodalSGLang:
     """Multimodal model tests with the SGLang backend."""
 

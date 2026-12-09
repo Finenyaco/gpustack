@@ -62,6 +62,11 @@ PD_MODE_BY_BACKEND_PLATFORM = {
     },
 }
 
+# The default 0.6B-class model with a low utilization keeps a scaled 2P1D
+# group's three engine members co-locatable on the two GPUs of a
+# dual-card environment instead of requiring a third card.
+PD_GPU_MEMORY_UTILIZATION = 0.2
+
 
 def _wait_group_ready(
     gpustack_client: GPUStackClient,
@@ -185,6 +190,9 @@ def _deploy_pd_model(
             backend=backend,
             backend_version=backend_version,
             replicas=1,
+            backend_parameters=[
+                f"--gpu-memory-utilization={PD_GPU_MEMORY_UTILIZATION}"
+            ],
             roles=[
                 {"name": "prefill", "replicas": 1},
                 {"name": "decode", "replicas": 1},
@@ -218,7 +226,7 @@ def _deploy_pd_model(
 @pytest.mark.distributed
 @pytest.mark.vllm
 @pytest.mark.slow
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestPDDisaggregationVLLM:
     """vLLM prefill/decode disaggregated deployment tests.
 
@@ -295,7 +303,9 @@ class TestPDDisaggregationVLLM:
         e2e_config: E2EConfig,
         cleanup_models,
     ):
-        require_gpus(gpustack_client, 3, "PD role scaling test")
+        # 2P1D is three engine members on two GPUs: the group's low
+        # utilization lets the scheduler co-locate two of them on one card.
+        require_gpus(gpustack_client, 2, "PD role scaling test")
         model = _deploy_pd_model(
             gpustack_client,
             model_helper,
@@ -433,7 +443,7 @@ class TestPDDisaggregationVLLM:
 @pytest.mark.distributed
 @pytest.mark.sglang
 @pytest.mark.slow
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestPDDisaggregationSGLang:
     """SGLang prefill/decode disaggregated deployment tests.
 
@@ -511,7 +521,9 @@ class TestPDDisaggregationSGLang:
         e2e_config: E2EConfig,
         cleanup_models,
     ):
-        require_gpus(gpustack_client, 3, "PD role scaling test")
+        # 2P1D is three engine members on two GPUs: the group's low
+        # utilization lets the scheduler co-locate two of them on one card.
+        require_gpus(gpustack_client, 2, "PD role scaling test")
         model = _deploy_pd_model(
             gpustack_client,
             model_helper,

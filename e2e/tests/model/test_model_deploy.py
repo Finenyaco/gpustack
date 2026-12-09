@@ -43,7 +43,7 @@ from e2e.utils.verify import (
     verify_model_rerank,
     verify_model_streaming,
 )
-from e2e.utils.wait import wait_for_model_ready
+from e2e.utils.wait import wait_for_model_ready, wait_for_model_servable
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def _deploy_shared_model(
         f"Deploy model {e2e_config.models.default_model} with {backend} "
         f"from {source} on {e2e_config.gpu.type}"
     ):
-        return model_helper.get_or_deploy_model(
+        model, created = model_helper.get_or_deploy_model(
             repo_id=e2e_config.models.default_model,
             source=source,
             name=name,
@@ -75,6 +75,8 @@ def _deploy_shared_model(
             wait=True,
             timeout=e2e_config.models.deploy_timeout,
         )
+        wait_for_model_servable(model_helper.client, model["name"])
+        return model, created
 
 
 def _deploy_catalog_model(
@@ -276,6 +278,11 @@ def _deploy_model(
             attachment_type=allure.attachment_type.JSON,
         )
         assert model["ready_replicas"] >= 1
+        if "llm" in (categories or ["llm"]):
+            # Readiness does not mean servable yet; embedding and
+            # reranker models do not serve chat completions and are
+            # verified by their own inference checks instead.
+            wait_for_model_servable(gpustack_client, model["name"])
 
     return model
 
@@ -299,6 +306,29 @@ def _fp8_gpu_selector(
             logger.info(f"FP8 model pinned to worker {worker}: {ids}")
             return {"gpu_ids": ids}
     pytest.skip("FP8 deployment on amd needs a worker with at least 2 GPUs")
+
+
+def _require_fp8_capable_gpu(
+    gpustack_client: GPUStackClient, min_capability: float
+) -> None:
+    """Skip the FP8 deployment when no GPU can run FP8 kernels.
+
+    A card below the threshold (e.g. T4 at 7.5) fails in the engine, not
+    in the harness, so ordinary local runs skip cleanly; release runs are
+    excluded earlier by the matrix's compute-capability rules.
+    """
+    best = 0.0
+    for worker in gpustack_client.list_workers().get("items", []):
+        for device in (worker.get("status") or {}).get("gpu_devices") or []:
+            try:
+                best = max(best, float(device.get("compute_capability") or 0))
+            except (TypeError, ValueError):
+                continue
+    if best < min_capability:
+        pytest.skip(
+            f"FP8 requires compute capability >= {min_capability}, "
+            f"highest available is {best}"
+        )
 
 
 def _verify_feature_config(model: dict, field: str, expected: Dict) -> None:
@@ -389,7 +419,7 @@ def _verify_chat_inference(
 @pytest.mark.model
 @pytest.mark.vllm
 @pytest.mark.runner
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestVLLMDeploy:
     """vLLM backend deployment tests.
 
@@ -577,6 +607,7 @@ class TestVLLMDeploy:
     ):
         repo_id = e2e_config.models.quantized_model
         gpu_selector = _fp8_gpu_selector(gpustack_client, e2e_config)
+        _require_fp8_capable_gpu(gpustack_client, min_capability=8.0)
         model = _deploy_model(
             gpustack_client,
             model_helper,
@@ -602,7 +633,7 @@ class TestVLLMDeploy:
 @pytest.mark.model
 @pytest.mark.sglang
 @pytest.mark.runner
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestSGLangDeploy:
     """SGLang backend deployment tests."""
 
@@ -806,6 +837,7 @@ class TestSGLangDeploy:
     ):
         repo_id = e2e_config.models.quantized_model
         gpu_selector = _fp8_gpu_selector(gpustack_client, e2e_config)
+        _require_fp8_capable_gpu(gpustack_client, min_capability=8.9)
         model = _deploy_model(
             gpustack_client,
             model_helper,
@@ -831,7 +863,7 @@ class TestSGLangDeploy:
 @pytest.mark.smoke
 @pytest.mark.model
 @pytest.mark.mindie
-@pytest.mark.engine_release
+@pytest.mark.runner_release
 class TestMindIEDeploy:
     """MindIE backend deployment tests."""
 

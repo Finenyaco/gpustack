@@ -22,6 +22,27 @@ class PaginatedResponse:
     total_page: int
 
 
+@dataclass(frozen=True)
+class StreamResult:
+    """Strict verdict on one streaming chat completion.
+
+    Frozen contract for the Dense core matrix suites: the chunk list keeps
+    the final usage-only chunk (empty ``choices``), ``usage`` is the last
+    non-null top-level usage seen on the stream, ``finish_reason`` the
+    last non-null one, and ``done_received`` is True only when the stream
+    actually delivered the ``data: [DONE]`` sentinel. A stream that ends
+    without it is a protocol failure, not a normal completion, so strict
+    tests must fail on ``done_received=False`` instead of treating the
+    connection close as the end marker.
+    """
+
+    chunks: list
+    content: str
+    usage: Optional[dict]
+    finish_reason: Optional[str]
+    done_received: bool
+
+
 class GPUStackClientError(Exception):
     """GPUStack client error."""
 
@@ -192,10 +213,18 @@ class GPUStackClient:
 
     def _delete(self, path: str, **kwargs) -> Optional[Any]:
         """DELETE request."""
-        response = self._request("DELETE", path, **kwargs)
+        response = self._request("DELETE", path)
         if response.text:
             return response.json()
         return None
+
+    def get_ota_source(self, kind: str) -> dict:
+        """Read one OTA source configuration (e.g. built-in-backend)."""
+        return self._get(f"/v2/ota-sources/{kind}")
+
+    def put_ota_source(self, kind: str, config: dict) -> dict:
+        """Replace one OTA source configuration (a full upsert body)."""
+        return self._put(f"/v2/ota-sources/{kind}", json=config)
 
     def close(self):
         """Close client."""
@@ -781,6 +810,67 @@ class GPUStackClient:
             return self._post("/v1/chat/completions", json=data, headers=extra_headers)
         return self._post("/v1/chat/completions", json=data)
 
+    def _openai_stream_events(
+        self,
+        endpoint: str,
+        data: dict,
+        extra_headers: Optional[dict] = None,
+    ) -> Iterator[str]:
+        """Yield the SSE data payloads of a streaming OpenAI request.
+
+        The response body is consumed lazily, so a caller that keeps the
+        generator open holds the request in flight, and a caller that
+        stops iterating and closes the generator aborts the request
+        mid-stream. The ``[DONE]`` sentinel is yielded like any other
+        payload so strict callers can prove it was actually read from the
+        wire instead of inferring it from the connection closing.
+
+        Raises:
+            GPUStackClientError: Non-2xx response, with the status code
+                and body attached.
+        """
+        headers = self._get_headers()
+        if extra_headers:
+            headers.update(extra_headers)
+        self._ensure_session()
+        with self._client.stream(
+            "POST", endpoint, json=data, headers=headers
+        ) as response:
+            if response.status_code >= 400:
+                body = response.read().decode(errors="replace")
+                raise GPUStackClientError(
+                    f"Request failed: POST {endpoint} - "
+                    f"{response.status_code}: {body}",
+                    status_code=response.status_code,
+                )
+            for line in response.iter_lines():
+                if not line.startswith("data: "):
+                    continue
+                yield line[len("data: ") :].strip()
+
+    def _chat_completion_stream_events(
+        self,
+        model: str,
+        messages: list,
+        extra_headers: Optional[dict] = None,
+        **kwargs,
+    ) -> Iterator[str]:
+        """Yield the SSE data payloads of a streaming chat completion.
+
+        Args:
+            extra_headers: Additional request headers, e.g. a session-id
+                the gateway's session-affinity plugin reads.
+        """
+        data = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+        }
+        data.update(kwargs)
+        yield from self._openai_stream_events(
+            "/v1/chat/completions", data, extra_headers=extra_headers
+        )
+
     def chat_completion_stream_chunks(
         self,
         model: str,
@@ -804,37 +894,114 @@ class GPUStackClient:
             GPUStackClientError: Non-2xx response, with the status code
                 and body attached.
         """
+        for payload in self._chat_completion_stream_events(
+            model, messages, extra_headers=extra_headers, **kwargs
+        ):
+            if payload == "[DONE]":
+                return
+            yield json.loads(payload)
+
+    @staticmethod
+    def _assemble_stream_result(
+        chunks: list, done_received: bool, chat: bool
+    ) -> StreamResult:
+        """Reduce consumed stream chunks to the frozen StreamResult.
+
+        ``chat`` selects the delta.content (chat completions) or text
+        (completions) flavor of the content assembly; usage, finish
+        reason and the [DONE] flag are read the same way for both.
+        """
+        if chat:
+            content = "".join(
+                delta.get("content") or ""
+                for chunk in chunks
+                for choice in chunk.get("choices", [])
+                for delta in [choice.get("delta", {})]
+            )
+        else:
+            content = "".join(
+                choice.get("text") or ""
+                for chunk in chunks
+                for choice in chunk.get("choices", [])
+            )
+        usage = None
+        for chunk in chunks:
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+        finish_reason = None
+        for chunk in chunks:
+            for choice in chunk.get("choices", []):
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+
+        return StreamResult(
+            chunks=chunks,
+            content=content,
+            usage=usage,
+            finish_reason=finish_reason,
+            done_received=done_received,
+        )
+
+    @classmethod
+    def _consume_stream_result(cls, events: Iterator[str], chat: bool) -> StreamResult:
+        """Consume an SSE event generator into a strict StreamResult."""
+        chunks: list = []
+        done_received = False
+        for payload in events:
+            if payload == "[DONE]":
+                done_received = True
+                break
+            chunks.append(json.loads(payload))
+        return cls._assemble_stream_result(chunks, done_received, chat)
+
+    def chat_completion_stream_result(
+        self,
+        model: str,
+        messages: list,
+        **kwargs,
+    ) -> StreamResult:
+        """Streaming chat completion reduced to a strict StreamResult.
+
+        Callers that need to assert on the wire protocol (the ``[DONE]``
+        sentinel, the final usage-only chunk) use this instead of
+        chat_completion_stream, which only returns assembled content.
+
+        Returns:
+            A StreamResult with the raw chunks (including the usage-only
+            chunk when the server sends one), the assembled content, the
+            last non-null usage, the last non-null finish_reason, and
+            whether ``[DONE]`` actually arrived.
+        """
+        return self._consume_stream_result(
+            self._chat_completion_stream_events(model, messages, **kwargs), chat=True
+        )
+
+    def completion_stream_result(
+        self,
+        model: str,
+        prompt: str,
+        **kwargs,
+    ) -> StreamResult:
+        """Streaming text completion reduced to a strict StreamResult.
+
+        Same frozen contract as chat_completion_stream_result; ``content``
+        is the assembled ``choices[].text`` of the completion chunks, so
+        judges can treat both endpoints uniformly.
+
+        Returns:
+            A StreamResult with the raw chunks, the assembled text, the
+            last non-null usage, the last non-null finish_reason, and
+            whether ``[DONE]`` actually arrived.
+        """
         data = {
             "model": model,
-            "messages": messages,
+            "prompt": prompt,
             "stream": True,
         }
         data.update(kwargs)
-
-        headers = self._get_headers()
-        if extra_headers:
-            headers.update(extra_headers)
-        self._ensure_session()
-        with self._client.stream(
-            "POST",
-            "/v1/chat/completions",
-            json=data,
-            headers=headers,
-        ) as response:
-            if response.status_code >= 400:
-                body = response.read().decode(errors="replace")
-                raise GPUStackClientError(
-                    "Request failed: POST /v1/chat/completions - "
-                    f"{response.status_code}: {body}",
-                    status_code=response.status_code,
-                )
-            for line in response.iter_lines():
-                if not line.startswith("data: "):
-                    continue
-                payload = line[len("data: ") :].strip()
-                if payload == "[DONE]":
-                    return
-                yield json.loads(payload)
+        return self._consume_stream_result(
+            self._openai_stream_events("/v1/completions", data), chat=False
+        )
 
     def chat_completion_stream(
         self,

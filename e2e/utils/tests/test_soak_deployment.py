@@ -193,16 +193,17 @@ def test_deployment_config_rejects_invalid_values(tmp_path, deployment, match):
         load_config(str(path))
 
 
-def test_deepseek_h100_example_is_a_valid_managed_configuration():
+def test_deepseek_h100_example_is_a_valid_existing_configuration():
     path = Path(__file__).parents[2] / "config-soak-deepseek-v41-h100.yaml.example"
 
     config = load_config(str(path))
 
-    assert config.soak.deployment.mode == "managed"
-    assert config.soak.replicas == 1
-    assert config.soak.deployment.gpu_selector == {"gpus_per_replica": 8}
-    assert "--tensor-parallel-size=8" in config.soak.deployment.backend_parameters
-    assert config.models.backend_versions["vLLM"] == "0.31.0"
+    assert config.test_mode == "connect"
+    assert config.soak.deployment.mode == "existing"
+    assert config.soak.deployment.name == "deepseek-v4.1-flash"
+    assert config.soak.deployment.detector_recovery_timeout == 1800
+    assert config.models.default_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    assert config.models.backend_versions["vLLM"] == "0.33.0"
 
 
 def test_detector_reuses_custom_deployment_and_recovery_timeout(tmp_path):

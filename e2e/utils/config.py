@@ -544,6 +544,16 @@ class E2EConfig:
     license_file: str = ""
     release_validation: bool = False
     run_id: str = ""
+    # Run provenance recorded in the release manifest. Local runs may leave
+    # them empty; CI acceptance requires them.
+    run_url: str = ""
+    triggered_by: str = ""
+    # Candidate runner catalog for a release run: the JSON file to inject
+    # as the server's custom built-in-backend source, and its canonical
+    # SHA256 (see e2e/utils/catalog_plan.py). Empty keeps the packaged
+    # catalog.
+    runner_catalog_file: str = ""
+    runner_catalog_sha256: str = ""
     target: TargetConfig = field(default_factory=TargetConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     ssh: SSHConfig = field(default_factory=SSHConfig)
@@ -801,6 +811,37 @@ def _apply_target_env_overrides(config: E2EConfig) -> None:
     for variable, attribute in target_env.items():
         if os.environ.get(variable):
             setattr(config.target, attribute, os.environ[variable])
+    # Provenance priority: E2E_* variable, then the GitHub defaults, then
+    # whatever the config file provided.
+    config.run_url = (
+        os.environ.get("E2E_RUN_URL") or _github_run_url() or config.run_url
+    )
+    config.triggered_by = (
+        os.environ.get("E2E_TRIGGERED_BY")
+        or os.environ.get("GITHUB_EVENT_NAME", "")
+        or config.triggered_by
+    )
+    if os.environ.get("E2E_RUNNER_CATALOG_FILE"):
+        config.runner_catalog_file = os.environ["E2E_RUNNER_CATALOG_FILE"]
+    if os.environ.get("E2E_RUNNER_CATALOG_SHA256"):
+        config.runner_catalog_sha256 = os.environ["E2E_RUNNER_CATALOG_SHA256"]
+
+
+def _github_run_url() -> str:
+    """Workflow run URL from the variables GitHub defines.
+
+    GitHub Actions has no GITHUB_RUN_URL variable, so accept one when a
+    runner provides it explicitly and otherwise assemble the documented
+    form from server, repository and run id.
+    """
+    if os.environ.get("GITHUB_RUN_URL"):
+        return os.environ["GITHUB_RUN_URL"]
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if server and repository and run_id:
+        return f"{server}/{repository}/actions/runs/{run_id}"
+    return ""
 
 
 def _apply_soak_env_overrides(config: E2EConfig) -> None:

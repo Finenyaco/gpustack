@@ -219,15 +219,17 @@ checks health and continues with the same load and reports. Deployment or
 pre-flight failure prevents the load from starting; there is no second
 command and no model ID to copy between stages.
 
-`config-soak-deepseek-v41-h100.yaml.example` is a managed single-replica,
-TP8, 8×H100 example with Engram CPU offload and extended startup/recovery
-timeouts. Copy it to a YAML file, set the server/SSH connection and pin the
-H100 worker with actual worker labels or GPU IDs, then run:
+`config-soak-deepseek-v41-h100.yaml.example` is a single-replica TP8 8×H100
+setup for a model that is deployed manually before the run: the soak attaches
+to it by name (`soak.deployment.mode: existing`) and never modifies it. The
+example keeps the deployment's backend parameters as a commented reference.
+Copy it to a YAML file, set the server connection and the deployed model's
+name, then run:
 
 ```bash
 uv run pytest e2e/tests/stability/test_engine_soak.py \
   --e2e-config e2e/config-soak-deepseek-v41-h100.yaml \
-  -m soak --backend-version vLLM=0.31.0 --skip-cleanup
+  -m soak --backend-version vLLM=0.33.0 --skip-cleanup
 ```
 
 For an already running model, the deployment section is only:
@@ -300,7 +302,7 @@ the `soak:` config section and in `E2E_SOAK_*` environment variables. The
 analysis is unit-tested in `e2e/utils/tests` (`uv run pytest
 e2e/utils/tests`).
 
-## Trusted Engine Release Validation
+## Trusted Runner Release Validation
 
 A release run uses a complete target instead of treating `--backend-version` as
 proof of the engine under test. The target separates the engine service version
@@ -346,11 +348,20 @@ For example, Ascend FP8 never produces an execution target. A coordinate with
 no matching matrix rule is `INCONCLUSIVE`, not implicitly unsupported.
 
 Rules can also declare hardware requirements. ROCm FP8 needs two matching GPUs
-on one worker; PD deployment and scaling need two and three matching GPUs.
-Release preflight checks every selected case before any model deployment. Any
-unsatisfied requirement makes the whole run `NO_HARDWARE`. An unreadable or
-incomplete worker inventory is `INCONCLUSIVE` instead. Ordinary non-release runs
-keep their existing marker and skip behavior.
+on one worker; PD deployment and scaling each need two matching GPUs — the
+scaling case co-locates its 2P1D members on two cards through the low
+`--gpu-memory-utilization` the test passes. Release preflight checks every
+selected case before any model deployment. Any unsatisfied requirement makes
+the whole run `NO_HARDWARE`. An unreadable or incomplete worker inventory is
+`INCONCLUSIVE` instead. Ordinary non-release runs keep their existing marker
+and skip behavior.
+
+The FP8 cases match on the target's `compute_capability`: they are supported
+only when the run declares a capable value (`--target-compute-capability`,
+e.g. 9.0 on H100, 7.5 on T4). A declared-but-incapable card — or none declared
+at all — excludes the case as `UNSUPPORTED` with the reason recorded, instead
+of failing inside the engine; the local (non-release) runs skip the same way
+through a runtime guard.
 
 In `auto` mode, the target must resolve to exactly one entry in the packaged
 runner catalog. The runner's `dependencies` provide the expected container
@@ -381,7 +392,7 @@ uv run pytest -c e2e/pytest.ini e2e/tests/model/test_model_deploy.py \
   --target-engine vllm --target-engine-version 0.32.0 \
   --target-accelerator cuda --target-accelerator-version 12.9 \
   --target-platform linux/amd64 \
-  -m "engine_release and vllm and smoke"
+  -m "runner_release and vllm and smoke"
 ```
 
 If port 80 is unavailable, add `--gpustack-port 8088`. The container startup,
@@ -396,6 +407,15 @@ The equivalent environment variables are `E2E_RELEASE_VALIDATION=true`,
 `E2E_TARGET_GPU_MODEL`, `E2E_TARGET_COMPUTE_CAPABILITY`,
 `E2E_TARGET_SELECTION_MODE`, `E2E_TARGET_RUNNER_IMAGE`,
 `E2E_HOST_DRIVER_VERSION` and `E2E_HOST_RUNTIME_VERSION`.
+
+Release runs also record their provenance: `--run-url` and `--triggered-by`
+(or `E2E_RUN_URL` / `E2E_TRIGGERED_BY`) override the values assembled from
+the GitHub run variables when the run happens inside Actions. Local runs
+may leave them empty; CI acceptance requires them. A release run without
+an explicit `--junitxml` gets one at
+`<test.artifacts_dir>/<target_id>/<run_id>/junit.xml` automatically: the
+JUnit plugin consumes the option during `pytest_configure`, so the
+default is applied at that point, before collection.
 
 ### Pinned-image example
 
@@ -412,11 +432,20 @@ uv run pytest -c e2e/pytest.ini e2e/tests/model/test_model_deploy.py \
   --target-selection-mode pinned-image \
   --target-runner-image gpustack/runner:cuda12.9-vllm0.32.0 \
   --expected-runtime-package vllm=0.32.0+cu129 \
-  -m "engine_release and vllm and smoke"
+  -m "runner_release and vllm and smoke"
 ```
 
-The run writes a schema-2 `run-manifest.json` under
-`<test.artifacts_dir>/<target_id>/<run_id>/`. `summary.status` has one of these
+The run writes a schema-3 `run-manifest.json` under
+`<test.artifacts_dir>/<target_id>/<run_id>/`, next to the JUnit report. The
+manifest's `provenance` block carries the run URL, trigger, the checkout's git
+SHA, the deployed server image (reference, image ID and registry digest), the
+selection expression and the final parametrized nodeid list; a PASS requires
+the git SHA and the server image to be present, so a run cannot go trusted
+without saying which build it exercised. The JUnit report is reconciled
+against that selection and the recorded outcomes — a missing report, a lost or
+extra testcase, or a disagreement about which tests failed makes the run
+`INCONCLUSIVE` instead of `PASS` (a real test failure still wins as `FAIL`).
+`summary.status` has one of these
 values:
 
 | Status | Meaning |
@@ -435,7 +464,7 @@ manifest contains only whitelisted target, selection, runner, model, instance,
 test-result and host fields; credentials and environment variables are not
 recorded.
 
-The final manifest is also attached to an Allure result named `Engine Release
+The final manifest is also attached to an Allure result named `Runner Release
 Validation: <target_id>`. This summary result is written even when runner or
 hardware preflight prevents ordinary tests from running. `PASS` maps to Allure
 `passed`, `FAIL` to `failed`, and every other release status to `broken`; the
@@ -445,10 +474,30 @@ count. Allure output failures do not change the release decision or pytest exit
 code, which remain backed by the manifest.
 
 Set `test.artifacts_dir` to `/tmp/gpustack-e2e-artifacts` to keep CI manifests
-outside the repository. Model evidence is attached to the corresponding Allure
+out of the repository. Model evidence is attached to the corresponding Allure
 test on both success and failure. When `test.save_logs_on_failure` is enabled,
 model instance logs are attached directly to Allure instead of being written as
 separate files under `artifacts_dir`.
+
+### CI workflow (landed, not enabled)
+
+`.github/workflows/e2e-engine-release.yml` runs the same validation as three
+jobs: `plan` (diff the baseline catalog — the lockfile's gpustack-runner —
+against a candidate package and plan one validate job per added or changed
+coordinate), `validate` (the pytest release run on the self-hosted GPU machine
+matched by `e2e/release_hardware.yaml`, with `run_id` derived from the workflow
+run) and `aggregate` (green only when every planned coordinate passed). A
+candidate run passes `--runner-catalog-file`/`--runner-catalog-sha256`; pytest
+then injects the catalog as the server's custom `built-in-backend` OTA source
+(`PUT /v2/ota-sources/built-in-backend`) and stops as `INCONCLUSIVE` unless the
+server's stored document hashes back to the same value, so the server and the
+assertions provably used one catalog. The canonical form hashed everywhere is:
+entries sorted by the natural key (`service`, `service_version`, `backend`,
+`backend_version`, `backend_variant`, `platform`), JSON keys sorted, UTF-8 —
+see `e2e/utils/catalog_plan.py`; the dispatch payload contract is
+`runner_package_version`, `catalog_sha256` (both required), `gpustack_image`
+and `ref` (optional). A manual dispatch without a candidate plans exactly the
+requested target from the lockfile catalog.
 
 ## Editions
 
@@ -511,6 +560,15 @@ up running against a community server.
 - `@pytest.mark.stability` - Stability tests
 - `@pytest.mark.multimodal` - Multimodal tests (TTS/ASR/Image)
 - `@pytest.mark.benchmark` - Benchmark tests
+
+### Dense Core Matrix Tags
+Dimensions of the Dense core matrix, the strict dual-backend (vLLM/SGLang)
+gate suite. A case carries `dense` plus the dimension markers it covers;
+backend selection stays with the `vllm`/`sglang` backend tags.
+- `@pytest.mark.dense` - Dense core matrix cases (one arm per backend)
+- `@pytest.mark.openai_api` - Strict OpenAI-compatible API contract assertions
+- `@pytest.mark.inference_correctness` - Inference correctness verdicts (fixed answers, no non-empty-only checks)
+- `@pytest.mark.concurrency` - Concurrent and sustained load gates
 
 ### Backend Tags
 - `@pytest.mark.vllm` - vLLM backend
@@ -633,7 +691,7 @@ Use `with allure.step(...)` around each user-perceivable phase (deploy,
 upgrade, verify inference) so a failure points at the exact phase, and
 `allure.attach(...)` for diagnostic material (server version, container logs).
 
-Release validation adds one `Engine Release Validation: <target_id>` summary
+Release validation adds one `Runner Release Validation: <target_id>` summary
 result with the final `run-manifest.json` attached. Its `run_id`, `target_id`,
 `release_status` and `trusted` parameters provide the release outcome at a
 glance. This additional Allure result does not change the release test counts in

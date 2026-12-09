@@ -6,9 +6,13 @@ import allure
 
 
 def attach_json(data, name: str) -> None:
-    """Attach a JSON payload to the Allure report."""
+    """Attach a JSON payload to the Allure report.
+
+    ensure_ascii=False keeps non-ASCII answer content (Chinese filler,
+    markers, emoji) readable in the report instead of \\uXXXX escapes.
+    """
     allure.attach(
-        json.dumps(data, indent=2, default=str),
+        json.dumps(data, indent=2, default=str, ensure_ascii=False),
         name=name,
         attachment_type=allure.attachment_type.JSON,
     )
@@ -30,5 +34,7 @@ def attach_evidence(name: str, summary: list, data=None) -> None:
     """
     text = "\n".join(summary)
     if data is not None:
-        text += "\n\nRaw data:\n" + json.dumps(data, indent=2, default=str)
+        text += "\n\nRaw data:\n" + json.dumps(
+            data, indent=2, default=str, ensure_ascii=False
+        )
     allure.attach(text, name=name, attachment_type=allure.attachment_type.TEXT)

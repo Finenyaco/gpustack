@@ -1,5 +1,6 @@
 """Docker utilities for E2E testing."""
 
+import json
 import logging
 import subprocess
 import time
@@ -842,17 +843,32 @@ class DockerManager:
         return [name for name in result.stdout.splitlines() if name]
 
     def inspect_container(self, container_name: str) -> dict:
-        """Return the configured image and immutable image ID of a container."""
+        """Return the image reference, image ID and registry digest.
+
+        ``image`` is the configured reference (Config.Image), ``image_id``
+        the local content-addressed ID (.Image) and ``image_digest`` the
+        registry manifest digest from RepoDigests — empty for an image the
+        host built or loaded directly, which never passed a registry.
+        """
         result = self._run_command(
             [
                 "inspect",
                 "-f",
-                "{{.Config.Image}}\t{{.Image}}",
+                "{{.Config.Image}}\t{{.Image}}\t{{json .RepoDigests}}",
                 container_name,
             ]
         )
-        image, image_digest = result.stdout.strip().split("\t", 1)
-        return {"image": image, "image_digest": image_digest}
+        image, image_id, repo_digests_json = result.stdout.strip().split("\t", 2)
+        digest = ""
+        for entry in json.loads(repo_digests_json or "[]"):
+            if "@" in entry:
+                digest = entry.split("@", 1)[1]
+                break
+        return {
+            "image": image,
+            "image_id": image_id,
+            "image_digest": digest,
+        }
 
     def get_image_id(self, image: str) -> str:
         """Resolve an image reference to its immutable image ID."""
