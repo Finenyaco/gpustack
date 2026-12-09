@@ -66,6 +66,12 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Keep uv off interpreters inherited from the machine (self-hosted
+      # runners can carry an unreadable system conda prefix) and out of the
+      # per-job temp cache dir setup-uv picks by default.
+      UV_PYTHON_PREFERENCE: only-managed
+      UV_CACHE_DIR: ${{ runner.tool_cache }}/uv-cache
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       verifiable: ${{ steps.plan.outputs.verifiable }}
@@ -135,6 +141,12 @@ jobs:
       cancel-in-progress: false
     env:
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.run_key }}
+      # The runner service inherits a conda prefix owned by another user
+      # that the CI account cannot read; only-managed keeps uv on
+      # interpreters it downloads itself, and tool_cache keeps the package
+      # cache across jobs.
+      UV_PYTHON_PREFERENCE: only-managed
+      UV_CACHE_DIR: ${{ runner.tool_cache }}/uv-cache
     steps:
       - uses: actions/checkout@v4
         with:
