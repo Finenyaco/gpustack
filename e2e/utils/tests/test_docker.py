@@ -60,18 +60,30 @@ def test_docker_port_environment_override(tmp_path, monkeypatch):
     assert config.docker.port == 8088
 
 
-def test_inspect_container_separates_image_id_from_registry_digest():
-    manager = _manager()
-    manager._run_command = Mock(
-        return_value=subprocess.CompletedProcess(
-            args=[],
+def _docker_commands(stdout_by_format):
+    """Mock _run_command dispatching on the template passed via -f."""
+
+    def _dispatch(command, **kwargs):
+        fmt = command[command.index("-f") + 1]
+        return subprocess.CompletedProcess(
+            args=command,
             returncode=0,
-            stdout=(
-                "gpustack/gpustack:dev\tsha256:local-id\t"
-                '["gpustack/gpustack@sha256:registry-digest"]\n'
-            ),
+            stdout=stdout_by_format[fmt],
             stderr="",
         )
+
+    return Mock(side_effect=_dispatch)
+
+
+def test_inspect_container_separates_image_id_from_registry_digest():
+    manager = _manager()
+    manager._run_command = _docker_commands(
+        {
+            "{{.Config.Image}}\t{{.Image}}": (
+                "gpustack/gpustack:dev\tsha256:local-id\n"
+            ),
+            "{{json .RepoDigests}}": ('["gpustack/gpustack@sha256:registry-digest"]\n'),
+        }
     )
 
     inspected = manager.inspect_container("server")
@@ -85,13 +97,37 @@ def test_inspect_container_separates_image_id_from_registry_digest():
 
 def test_inspect_container_digest_is_empty_without_repo_digests():
     manager = _manager()
+    manager._run_command = _docker_commands(
+        {
+            "{{.Config.Image}}\t{{.Image}}": (
+                "gpustack/gpustack:dev\tsha256:local-id\n"
+            ),
+            "{{json .RepoDigests}}": "[]\n",
+        }
+    )
+
+    inspected = manager.inspect_container("server")
+
+    assert inspected["image_digest"] == ""
+
+
+def test_inspect_container_tolerates_digest_query_failure():
+    manager = _manager()
     manager._run_command = Mock(
-        return_value=subprocess.CompletedProcess(
-            args=[],
-            returncode=0,
-            stdout="gpustack/gpustack:dev\tsha256:local-id\t[]\n",
-            stderr="",
-        )
+        side_effect=[
+            subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout="gpustack/gpustack:dev\tsha256:local-id\n",
+                stderr="",
+            ),
+            subprocess.CompletedProcess(
+                args=[],
+                returncode=1,
+                stdout="",
+                stderr="no such image",
+            ),
+        ]
     )
 
     inspected = manager.inspect_container("server")

@@ -847,23 +847,26 @@ class DockerManager:
 
         ``image`` is the configured reference (Config.Image), ``image_id``
         the local content-addressed ID (.Image) and ``image_digest`` the
-        registry manifest digest from RepoDigests — empty for an image the
-        host built or loaded directly, which never passed a registry.
+        registry manifest digest from the image's RepoDigests — empty for
+        an image the host built or loaded directly, which never passed a
+        registry. RepoDigests is an image-level field, so it is queried
+        with image inspect; a container inspect template would abort on
+        hosts where the key is absent.
         """
         result = self._run_command(
-            [
-                "inspect",
-                "-f",
-                "{{.Config.Image}}\t{{.Image}}\t{{json .RepoDigests}}",
-                container_name,
-            ]
+            ["inspect", "-f", "{{.Config.Image}}\t{{.Image}}", container_name]
         )
-        image, image_id, repo_digests_json = result.stdout.strip().split("\t", 2)
+        image, image_id = result.stdout.strip().split("\t", 1)
         digest = ""
-        for entry in json.loads(repo_digests_json or "[]"):
-            if "@" in entry:
-                digest = entry.split("@", 1)[1]
-                break
+        digests = self._run_command(
+            ["image", "inspect", "-f", "{{json .RepoDigests}}", image_id],
+            check=False,
+        )
+        if digests.returncode == 0:
+            for entry in json.loads(digests.stdout.strip() or "[]"):
+                if "@" in entry:
+                    digest = entry.split("@", 1)[1]
+                    break
         return {
             "image": image,
             "image_id": image_id,
